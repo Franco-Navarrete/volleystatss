@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -73,6 +73,8 @@ interface Props {
     /** true si el flujo fue disparado tras una defensa (contraataque). */
     isCounter?: boolean;
   }) => boolean | void;
+  /** Pelota enviada directo al campo rival, sin armado ni ataque. La jugada sigue abierta. */
+  onDirectBall?: (info: { isCounter: boolean }) => void;
 }
 
 import { resolveAction, type RallyAction, type AttackResult } from "@/lib/rally-result";
@@ -255,6 +257,7 @@ export function IntegratedRallyDialog({
   opponentTeam,
   opponentOnCourt,
   onSubmit,
+  onDirectBall,
 }: Props) {
   const playersOnCourt: Player[] = useMemo(
     () => onCourt.map((id) => team.players.find((p) => p.id === id)).filter((p): p is Player => !!p),
@@ -302,10 +305,13 @@ export function IntegratedRallyDialog({
   const [defenseValue, setDefenseValue] = useState<DefenseRating | null>(null);
   const [effectiveQuality, setEffectiveQuality] = useState<SettingQuality | undefined>(receptionQuality);
   const [fadeKey, setFadeKey] = useState(0);
+  /** Primer contacto ya guardado en esta ventana: impide registrarlo dos veces. */
+  const firstContactSaved = useRef(false);
 
   useEffect(() => { setFadeKey((k) => k + 1); }, [step]);
 
   useEffect(() => {
+    firstContactSaved.current = false;
     setSelectedSetterId(null);
     setStep(initialStep);
     setZone(initialZone);
@@ -341,7 +347,8 @@ export function IntegratedRallyDialog({
   );
 
   const pickReception = useCallback((rating: ReceptionRating) => {
-    if (!receptionStep) return;
+    if (!receptionStep || firstContactSaved.current) return;
+    firstContactSaved.current = true;
     setReceptionValue(rating);
     const result = receptionStep.onRegister(rating);
     toast.success(`✓ Recepción ${RECEPTION_OPTIONS.find((r) => r.key === rating)?.label ?? ""}`, { duration: 900 });
@@ -354,7 +361,8 @@ export function IntegratedRallyDialog({
   }, [receptionStep, onClose]);
 
   const pickDefense = useCallback((rating: DefenseRating) => {
-    if (!defenseStep) return;
+    if (!defenseStep || firstContactSaved.current) return;
+    firstContactSaved.current = true;
     setDefenseValue(rating);
     const result = defenseStep.onRegister(rating);
     toast.success(`✓ Defensa ${DEFENSE_OPTIONS.find((r) => r.key === rating)?.label ?? ""}`, { duration: 900 });
@@ -388,6 +396,7 @@ export function IntegratedRallyDialog({
       a === "counter_attack" ||
       a === "attack_neutral" ||
       a === "counter_neutral" ||
+      a === "rival_block" ||
       a === "attack_error";
     if (needsZone && !zone) return;
     const keepOpen = onSubmit({
@@ -424,14 +433,23 @@ export function IntegratedRallyDialog({
     if (step === "blocker") setStep("action");
     else if (step === "action") setStep("direction");
     else if (step === "direction") setStep("zone");
-    else if (step === "zone" && defenseStep) setStep("defense");
-    else if (step === "zone" && receptionStep) setStep("reception");
+    // La recepción o defensa ya guardada no se vuelve a valorar: se corrige con Deshacer.
+    else if (step === "zone" && defenseStep && !firstContactSaved.current) setStep("defense");
+    else if (step === "zone" && receptionStep && !firstContactSaved.current) setStep("reception");
   }, [step, receptionStep, defenseStep]);
+
+  const pickDirectBall = useCallback(() => {
+    if (!onDirectBall) return;
+    onDirectBall({ isCounter: isCounterFlow });
+    toast.success("✓ Pelota directa al campo rival · tocá a la jugadora rival que la juega", { duration: 2500 });
+    onClose();
+  }, [onDirectBall, isCounterFlow, onClose]);
 
   // Teclas rápidas
   useEffect(() => {
     if (!open) return;
     const handler = (ev: KeyboardEvent) => {
+      if (ev.repeat) return;
       if (ev.key === "Backspace") {
         ev.preventDefault();
         goBack();
@@ -444,6 +462,7 @@ export function IntegratedRallyDialog({
         const opt = DEFENSE_OPTIONS.find((o) => o.hotkey === ev.key);
         if (opt) { ev.preventDefault(); pickDefense(opt.key); }
       } else if (step === "zone") {
+        if (ev.key === "0" && onDirectBall && !startAtAction) { ev.preventDefault(); pickDirectBall(); return; }
         const idx = Number(ev.key) - 1;
         if (idx >= 0 && idx < ZONE_ORDER.length) { ev.preventDefault(); pickZone(ZONE_ORDER[idx]); }
       } else if (step === "direction") {
@@ -467,7 +486,7 @@ export function IntegratedRallyDialog({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [open, step, pickReception, pickDefense, pickZone, pickDirection, direction, pickActionKind, pickRivalBlocker, rivalBlockers, goBack]);
+  }, [open, step, pickReception, pickDefense, pickZone, pickDirection, direction, pickActionKind, pickRivalBlocker, rivalBlockers, goBack, onDirectBall, startAtAction, pickDirectBall]);
 
   const activeSteps: { key: Step; label: string }[] = useMemo(
     () => STEPS.filter((s) => {
@@ -503,7 +522,7 @@ export function IntegratedRallyDialog({
       <DialogContent className="w-[calc(100dvw-24px)] max-w-[760px] rounded-xl border-border/60 p-3 gap-2 max-h-[94dvh] overflow-y-auto">
         <DialogHeader className="pr-8 space-y-0 text-left">
           <DialogTitle className="flex items-center gap-2 min-w-0">
-            {stepIdx > 0 && (
+            {stepIdx > 0 && !(step === "zone" && (receptionValue || defenseValue)) && (
               <button
                 type="button"
                 onClick={goBack}
@@ -650,6 +669,18 @@ export function IntegratedRallyDialog({
                 <p className="text-[11px] text-center text-muted-foreground">
                   Se auto-selecciona la jugadora en esa posición.
                 </p>
+                {onDirectBall && !startAtAction && (
+                  <button
+                    type="button"
+                    onClick={pickDirectBall}
+                    className="relative w-full min-h-11 rounded-lg border-2 border-dashed border-border bg-muted/40 px-3 py-2 text-xs font-bold transition active:scale-[0.98] hover:border-primary hover:bg-primary/10"
+                    title="Sin armado ni ataque · 0"
+                  >
+                    Pelota directa al campo rival
+                    <span className="block text-[10px] font-medium text-muted-foreground">Sin armado ni ataque · la jugada sigue</span>
+                    <span className="absolute top-1 right-1.5 text-[9px] font-bold text-muted-foreground">0</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -660,6 +691,11 @@ export function IntegratedRallyDialog({
                   <SelectTrigger id="rally-attacker"><SelectValue /></SelectTrigger>
                   <SelectContent>{playersOnCourt.map(p => <SelectItem key={p.id} value={p.id}>#{p.number} {p.name}</SelectItem>)}</SelectContent>
                 </Select>
+                {attackerId && setter?.id === attackerId && (
+                  <p role="status" className="rounded-md border border-yellow-500/40 bg-yellow-400/10 px-2 py-1 text-[11px] font-medium">
+                    La misma jugadora figura como armadora y atacante. Dejalo así solo si atacó de segunda; si no, corregí una de las dos.
+                  </p>
+                )}
                 <AttackDirectionGrid onPick={pickDirection} value={direction} subValue={subzone} />
                 <p className="mt-2 text-[11px] text-center text-muted-foreground">
                   Tocá la zona (1–9) y luego el cuadrante (A–D)

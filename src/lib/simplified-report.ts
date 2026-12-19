@@ -202,7 +202,8 @@ function attackBlock(match: Match, side: Side): AttackBlock | null {
   let blocked = 0;
   for (const ev of match.events) {
     if ("kind" in ev) {
-      if (ev.kind === "attackAttempt" && ev.side === side) neutral++;
+      // Pelota directa no es ataque; el ataque bloqueado se cuenta con el punto de bloqueo rival.
+      if (ev.kind === "attackAttempt" && ev.side === side && !ev.freeBall && !ev.rivalBlockerId) neutral++;
       continue;
     }
     if ((ev.type === "attack" || ev.type === "counter_attack" || ev.type === "rotation_attack") && ev.scoringSide === side) points++;

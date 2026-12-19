@@ -194,7 +194,9 @@ export function computeRallyContext(
       const defSide: "A" | "B" = last.side === "A" ? "B" : "A";
       currentPhase = "defense";
       currentPhaseSide = defSide;
-      currentActionText = `Ataque continúa · esperando defensa de ${short(defSide)}`;
+      currentActionText = last.freeBall
+        ? `Pelota directa · esperando defensa de ${short(defSide)}`
+        : `Ataque continúa · esperando defensa de ${short(defSide)}`;
     } else if (isDefense(last)) {
       currentPhase = "setting";
       currentPhaseSide = last.side;

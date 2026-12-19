@@ -94,6 +94,7 @@ import { isTabletHardware } from "@/hooks/use-device-mode";
 import { useFormation } from "@/hooks/use-formation";
 import { CourtFormation } from "@/components/court/CourtFormation";
 import { FormationEditor } from "@/components/court/FormationEditor";
+import { recordDirectBall, recordQuickFinta, recordRivalBlock } from "@/lib/rally-records";
 import { CourtPlayerBadge } from "@/components/court/CourtPlayerBadge";
 import { SideActionsRail } from "@/components/scorer/SideActionsRail";
 import { RallyProgressBar } from "@/components/scorer/RallyProgressBar";
@@ -763,8 +764,13 @@ function LiveMatch() {
     setPendingPlayer({ side, playerId });
   };
 
-  const submitAction = (type: PointType) => {
+  const submitAction = (type: PointType, finta?: boolean) => {
     if (!pendingPlayer) return;
+    if (finta) {
+      recordQuickFinta(match.id, pendingPlayer.side, pendingPlayer.playerId);
+      setPendingPlayer(null);
+      return;
+    }
     if (isCoach && (type === "rotation_attack" || type === "counter_attack")) {
       // La zona de origen se deduce de la posición del jugador en cancha:
       // índices onCourt [P1, P2, P3, P4, P5, P6] → zonas [1, 2, 3, 4, 5, 6].
@@ -1160,7 +1166,8 @@ function LiveMatch() {
                 formationB={formationB}
               />
 
-              <IntegratedRallyDialogWrapper
+              {/* Una sola ventana de jugada: la de entrenador se dibuja más abajo. */}
+              {!isCoach && <IntegratedRallyDialogWrapper
                 integratedRally={integratedRally}
                 setIntegratedRally={setIntegratedRally}
                 match={match}
@@ -1172,7 +1179,7 @@ function LiveMatch() {
                 recordAttackAttempt={recordAttackAttempt}
                 oppositeSide={oppositeSide}
                 serverPlayerId={server.playerId}
-              />
+              />}
 
               {/* Diálogo de rol universal que se dispara al abrir el LineupEditor si hay universales */}
               {showLineupEditor && canManageUniversals && (teamA.players.some(p => p.position === "universal") || teamB.players.some(p => p.position === "universal")) && (
@@ -1381,12 +1388,13 @@ function LiveMatch() {
             const activeLibero = pendingPlayer.side === "A" ? match.liberoActiveA : match.liberoActiveB;
             const isActiveLibero = !!activeLibero && activeLibero.liberoId === pendingPlayer.playerId;
             const replacedPlayer = isActiveLibero ? t.players.find((p) => p.id === activeLibero!.replacedPlayerId) : null;
-            const allActions: { type: PointType; label: string; tone: "primary" | "neutral" | "danger"; positive: boolean }[] = [
+            const allActions: { type: PointType; label: string; tone: "primary" | "neutral" | "danger"; positive: boolean; finta?: boolean }[] = [
               { type: "ace", label: "Saque", tone: "primary", positive: true },
               { type: "serve_error", label: "Error de saque", tone: "danger", positive: false },
               { type: "rotation_attack", label: "Ataque", tone: "primary", positive: true },
               { type: "attack_error", label: "Error de ataque", tone: "danger", positive: false },
-              { type: "block", label: "Finta", tone: "primary", positive: true },
+              // Finta es un ataque ganador (remate con toque): nunca se guarda como bloqueo.
+              { type: "attack", label: "Finta", tone: "primary", positive: true, finta: true },
               { type: "unforced_error", label: "Error no forzado", tone: "danger", positive: false },
               { type: "counter_attack", label: "Contraataque", tone: "primary", positive: true },
               { type: "block_error", label: "Error de bloqueo", tone: "danger", positive: false },
@@ -1395,13 +1403,13 @@ function LiveMatch() {
             const isLiberoPlayer = player?.position === "libero" || isActiveLibero;
             const canServe = isServer && !isLiberoPlayer;
             // Modo planillero (no entrenador): sólo 6 opciones básicas.
-            const planilleroTypes: PointType[] = ["ace", "serve_error", "rotation_attack", "attack_error", "block", "unforced_error"];
+            const planilleroTypes: PointType[] = ["ace", "serve_error", "rotation_attack", "attack_error", "attack", "unforced_error"];
             const actions = (isCoach ? allActions : allActions.filter((a) => planilleroTypes.includes(a.type)))
               .filter((a) => canServe || (a.type !== "ace" && a.type !== "serve_error"));
             const positiveActions = actions.filter((a) => a.positive);
             const negativeActions = actions.filter((a) => !a.positive);
             const ActionButton = ({ a }: { a: (typeof allActions)[number] }) => (
-              <button key={a.type} onClick={() => submitAction(a.type)}
+              <button key={a.label} onClick={() => submitAction(a.type, a.finta)}
                 className={`min-h-11 w-full text-center px-2 py-2 rounded-lg font-semibold text-[13px] leading-tight transition-all active:scale-[0.98] ${
                   a.tone === "primary" ? "bg-primary text-primary-foreground hover:opacity-90"
                     : a.tone === "danger" ? "bg-destructive/15 text-destructive hover:bg-destructive/25"
@@ -1427,10 +1435,10 @@ function LiveMatch() {
                 </DialogHeader>
                 <div className="grid grid-cols-2 gap-3 mt-5">
                   <div className="flex flex-col gap-2">
-                    {positiveActions.map((a) => <ActionButton a={a} />)}
+                    {positiveActions.map((a) => <ActionButton key={a.label} a={a} />)}
                   </div>
                   <div className="flex flex-col gap-2">
-                    {negativeActions.map((a) => <ActionButton a={a} />)}
+                    {negativeActions.map((a) => <ActionButton key={a.label} a={a} />)}
                   </div>
                 </div>
                 {isActiveLibero && replacedPlayer && (
@@ -1995,6 +2003,7 @@ function LiveMatch() {
               return { proceed: rating !== "error", quality: "!" };
             },
           } : undefined}
+          onDirectBall={({ isCounter }) => recordDirectBall(match.id, integratedRally.side, isCounter)}
           onSubmit={(payload) => {
             if (!payload.attackZone) return;
             const attackZone = settingZoneToAttackZone(payload.attackZone);
@@ -2013,7 +2022,7 @@ function LiveMatch() {
                 ? "point"
                 : isNeutral
                 ? "continuity"
-                : payload.action === "block"
+                : payload.action === "rival_block"
                 ? "blocked"
                 : "error",
               receptionQuality: payload.receptionQuality,
@@ -2035,8 +2044,12 @@ function LiveMatch() {
               setIntegratedRally(defenderId ? { side: defenseSide, defenderId } : null);
               return !!defenderId;
             }
-            if (payload.action === "block") {
-              recordPoint(match.id, integratedRally.side === "A" ? "B" : "A", "block", null);
+            if (payload.action === "rival_block") {
+              recordRivalBlock(match.id, integratedRally.side, {
+                attackerId: payload.attackerId, blockerId: payload.rivalBlockerId, attackZone,
+                attackDirection: payload.attackDirection, attackSubzone: payload.attackSubzone,
+                isCounter: !!payload.isCounter,
+              });
               setIntegratedRally(null);
               return;
             }
@@ -3807,7 +3820,7 @@ function FormationDialog({
           </Button>
         </div>
         {editing ? (
-          <div className="grid gap-4 md:grid-cols-2"><FormationEditor previewTeam={teamA} /><FormationEditor previewTeam={teamB} /></div>
+          <div className="grid gap-4 md:grid-cols-2"><FormationEditor previewTeam={teamA} onCourt={match.onCourtA} liberoIds={[match.liberoA1Id, match.liberoA2Id].filter((v): v is string => !!v)} setRoles={match.setPlayerRoles?.[match.currentSet]} /><FormationEditor previewTeam={teamB} onCourt={match.onCourtB} liberoIds={[match.liberoB1Id, match.liberoB2Id].filter((v): v is string => !!v)} setRoles={match.setPlayerRoles?.[match.currentSet]} /></div>
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-2">
@@ -3987,6 +4000,7 @@ const IntegratedRallyDialogWrapper = ({
           return { proceed: !!quality, quality: quality as any };
         }
       } : undefined}
+      onDirectBall={({ isCounter }: { isCounter: boolean }) => recordDirectBall(match.id, integratedRally.side, isCounter)}
       onSubmit={(data: any) => {
         // En modo planillero rápido las 6 opciones son puntos directos.
         if (integratedRally.startAtAction) {
@@ -4025,15 +4039,20 @@ const IntegratedRallyDialogWrapper = ({
         const winning = data.action === "rotation_attack" || data.action === "counter_attack";
         useVolley.getState().recordSetting(match.id, integratedRally.side, {
           setterId: data.setterId, quality: data.setterQuality, attackZone: data.attackZone,
-          attackerId: data.attackerId, attackResult: winning ? "point" : neutral ? "continuity" : data.action === "block" ? "blocked" : "error",
+          attackerId: data.attackerId, attackResult: winning ? "point" : neutral ? "continuity" : data.action === "rival_block" ? "blocked" : "error",
           receptionQuality: data.receptionQuality, attackDirection: data.attackDirection,
           attackSubzone: data.attackSubzone, rivalBlockerId: data.rivalBlockerId,
         });
+        if (data.action === "rival_block") {
+          recordRivalBlock(match.id, integratedRally.side, {
+            attackerId: data.attackerId, blockerId: data.rivalBlockerId, attackZone: attackZoneNum,
+            attackDirection: data.attackDirection, attackSubzone: data.attackSubzone, isCounter: !!data.isCounter,
+          });
+          return false;
+        }
         if (!neutral) {
-          const blocked = data.action === "block";
-          recordPoint(match.id, blocked ? oppositeSide(integratedRally.side) : integratedRally.side,
-            data.action, blocked ? data.rivalBlockerId ?? null : data.attackerId,
-            attackZoneNum, undefined, data.attackDirection, data.attackSubzone, undefined, data.rivalBlockerId);
+          recordPoint(match.id, integratedRally.side, data.action, data.attackerId,
+            attackZoneNum, undefined, data.attackDirection, data.attackSubzone);
           return false;
         }
         recordAttackAttempt(match.id, integratedRally.side, data.attackerId, {

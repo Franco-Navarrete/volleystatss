@@ -1,7 +1,9 @@
 import { validateReceivingPositions } from "@/lib/formations/position-validation";
 import { getRotationFromCourt, type RotationPosition } from "@/lib/formations/engine";
 import { Checkbox } from "@/components/ui/checkbox";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { currentEditorRotation, editorPlayersByRole, MIN_RECEIVERS_MESSAGE, toggleReceiver } from "@/lib/formations/reception-editor";
+import type { PlayerPosition } from "@/lib/volley-store";
 import { RotateCcw, Trash2, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useVolley } from "@/lib/volley-store";
@@ -24,17 +26,35 @@ import {
  * en el store (persistido + sincronizado a la nube) y se aplican a TODOS los
  * partidos/equipos.
  */
-export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) {
+export function FormationEditor({ previewTeam, onCourt, liberoIds, setRoles }: {
+  previewTeam?: Team | null;
+  /** Seis en cancha [P1..P6] del partido abierto: el editor muestra a esas jugadoras. */
+  onCourt?: string[];
+  liberoIds?: string[];
+  setRoles?: Record<string, PlayerPosition>;
+}) {
   const customs = useVolley((s) => s.customReceptionFormations);
   const legacySetSlot = useVolley((s) => s.setReceptionSlot);
   const updateTeam = useVolley(s => s.updateTeam);
   const storedTeam = useVolley(s => s.teams.find(t => t.id === previewTeam?.id));
   const team = storedTeam ?? previewTeam;
   const [regulatory, setRegulatory] = useState(false);
+  const [receiverWarning, setReceiverWarning] = useState(false);
   const resetRot = useVolley((s) => s.resetReceptionRotation);
   const resetAll = useVolley((s) => s.resetAllReceptionFormations);
-  const [rotation, setRotation] = useState<Rotation>(1);
+  const courtInput = useMemo(
+    () => (previewTeam && onCourt?.length === 6 ? { players: previewTeam.players, onCourt, liberoIds, setRoles } : null),
+    [previewTeam, onCourt, liberoIds, setRoles],
+  );
+  const liveRotation = useMemo(() => (courtInput ? currentEditorRotation(courtInput) : null), [courtInput]);
+  const [rotation, setRotation] = useState<Rotation>(liveRotation ?? 1);
+  // Al abrir con un partido en juego, el editor arranca en la rotación actual del equipo.
+  const syncedRotation = useRef<Rotation | null>(liveRotation);
+  useEffect(() => {
+    if (liveRotation && syncedRotation.current !== liveRotation) { syncedRotation.current = liveRotation; setRotation(liveRotation); }
+  }, [liveRotation]);
   const courtRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => { setReceiverWarning(false); }, [rotation]);
   const [dragging, setDragging] = useState<TacticalRole | null>(null);
 
   const plan = team?.receptionPlans?.[rotation];
@@ -82,6 +102,11 @@ export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) 
 
   const previewPlayers = useMemo(() => {
     if (!previewTeam) return {} as Partial<Record<TacticalRole, string>>;
+    if (courtInput) {
+      // Con partido abierto: las seis jugadoras que están en cancha, según la rotación.
+      const real = editorPlayersByRole(courtInput, rotation, slots.map((s) => s.role));
+      return Object.fromEntries(Object.entries(real).map(([role, p]) => [role, `#${p.number}`])) as Partial<Record<TacticalRole, string>>;
+    }
     const setter = previewTeam.players.find((p) => p.position === "armador");
     const opposite = previewTeam.players.find((p) => p.position === "opuesto");
     const middles = previewTeam.players.filter((p) => p.position === "central");
@@ -96,7 +121,7 @@ export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) 
       outside_back: outsides[1] ? `#${outsides[1].number}` : undefined,
       libero: libero ? `#${libero.number}` : undefined,
     } as Partial<Record<TacticalRole, string>>;
-  }, [previewTeam]);
+  }, [previewTeam, courtInput, rotation, slots]);
 
   const beginDrag = (role: TacticalRole) => (e: React.PointerEvent) => {
     e.preventDefault();
@@ -186,9 +211,15 @@ export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) 
         <Button size="sm" variant={regulatory ? "default" : "outline"} onClick={() => setRegulatory(true)}>Antes del saque</Button>
       </div>
       {!regulatory && <div className="space-y-2">
-        <p className="text-xs">Receptoras: {receivers.length}. Elegí dos, tres, cuatro u otra cantidad.</p>
+        <p className="text-xs">Receptoras: {receivers.length}. Elegí dos, tres, cuatro u otra cantidad.{liveRotation === rotation ? " Rotación actual del partido." : ""}</p>
+        {(receiverWarning || receivers.length === 0) && <p role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-2 py-1 text-xs font-semibold text-destructive">{MIN_RECEIVERS_MESSAGE} {receivers.length === 0 ? "Marcá una para corregir esta rotación." : "No se quitó la última: elegí otra antes de desmarcarla."}</p>}
         <div className="flex flex-wrap gap-3">{slots.map(slot => <label key={slot.role} className="flex items-center gap-1 text-xs">
-          <Checkbox checked={receivers.includes(slot.role)} onCheckedChange={checked => savePlan({ receivers: checked ? [...receivers, slot.role] : receivers.filter(r => r !== slot.role) })} />{ROLE_LABEL[slot.role]}
+          <Checkbox checked={receivers.includes(slot.role)} onCheckedChange={checked => {
+            const next = toggleReceiver(receivers, slot.role, checked === true);
+            if (!next) { setReceiverWarning(true); return; }
+            setReceiverWarning(false);
+            savePlan({ receivers: next });
+          }} />{ROLE_LABEL[slot.role]}
         </label>)}</div>
       </div>}
       {regulatory && <p className="text-xs text-muted-foreground">Ubicaciones de apoyo antes del saque receptor, no posiciones tácticas. {issues.length ? issues.join(" ") : "Orden relativo correcto."}</p>}

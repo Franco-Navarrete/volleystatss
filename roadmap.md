@@ -40,3 +40,12 @@
 - [x] Continuar recepción negativa con segundo toque y atacante reales en ambos flujos.
 - [x] Probar rotación, formaciones, continuidad y estadísticas con pruebas automáticas.
 - [ ] Recorrer en pantalla una recepción negativa completa en un partido en vivo (falta un partido de prueba; no se cargan puntos en partidos reales).
+
+## Segunda fase de correcciones de scouting
+- [x] A/B: una sola ventana de jugada y recepción por teclado sin duplicados.
+- [x] C: bloqueo ganador como punto y estadística de la bloqueadora.
+- [x] D: finta de acción rápida como ataque.
+- [x] E: pelota directa al campo rival dentro del flujo.
+- [x] F/G: mínimo de una receptora y editor con las seis jugadoras en cancha.
+- [x] Nueva ronda de pruebas en pantalla y regresión (100 comprobaciones en pantalla y 63 de reglas aprobadas).
+- [ ] Probar guardado en la nube, teléfono, sesión compartida y cambio de set (requiere un partido de prueba propio; no se cargan puntos en partidos reales).

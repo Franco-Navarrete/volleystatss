@@ -415,6 +415,8 @@ export interface AttackAttemptEvent {
   isCounter?: boolean;
   /** Jugador rival (zona 2/3/4) que bloqueó este ataque. */
   rivalBlockerId?: string;
+  /** Pelota enviada directo al campo rival sin armado ni ataque: cambia la posesión pero no es un intento de ataque. */
+  freeBall?: boolean;
 }
 
 // ============= Defensa =============
@@ -649,6 +651,7 @@ interface VolleyState {
       attackSubzone?: AttackSubzone;
       isCounter?: boolean;
       rivalBlockerId?: string;
+      freeBall?: boolean;
     }
   ) => void;
   recordLiberoOut: (matchId: string, side: "A" | "B") => void;
@@ -1136,7 +1139,7 @@ interface VolleyState {
   recordReception: (matchId: string, side: "A" | "B", playerId: string, rating: ReceptionRating) => void;
   recordDefense: (matchId: string, side: "A" | "B", playerId: string, rating: DefenseRating) => void;
   recordSetting: (matchId: string, side: "A" | "B", payload: Omit<SettingEvent, "id" | "kind" | "side" | "setNumber" | "timestamp">) => void;
-  recordAttackAttempt: (matchId: string, side: "A" | "B", playerId: string | null, opts?: { attackZone?: AttackZone; attackType?: import("@/lib/formations/attack-types").AttackType; attackDirection?: AttackDirection; attackSubzone?: AttackSubzone; isCounter?: boolean; rivalBlockerId?: string }) => void;
+  recordAttackAttempt: (matchId: string, side: "A" | "B", playerId: string | null, opts?: { attackZone?: AttackZone; attackType?: import("@/lib/formations/attack-types").AttackType; attackDirection?: AttackDirection; attackSubzone?: AttackSubzone; isCounter?: boolean; rivalBlockerId?: string; freeBall?: boolean }) => void;
   recordBlock: (matchId: string, side: "A" | "B", playerId: string | null, rating: "point" | "touch" | "error") => void;
   recordPoint: (matchId: string, playerSide: "A" | "B", type: PointType, playerId: string | null, attackZone?: AttackZone, attackType?: import("@/lib/formations/attack-types").AttackType, attackDirection?: AttackDirection, attackSubzone?: AttackSubzone, finishType?: AttackFinishType, rivalBlockerId?: string) => void;
   recordBlockPoint: (matchId: string, scoringSide: "A" | "B", blockerIds: string[]) => void;
@@ -1721,6 +1724,7 @@ export const useVolley = create<VolleyState>()(
               ...(opts?.attackSubzone !== undefined ? { attackSubzone: opts.attackSubzone } : {}),
               ...(opts?.isCounter ? { isCounter: true } : {}),
               ...(opts?.rivalBlockerId ? { rivalBlockerId: opts.rivalBlockerId } : {}),
+              ...(opts?.freeBall ? { freeBall: true } : {}),
             };
             return { ...m, events: [...m.events, ev] };
           }),
@@ -2095,6 +2099,7 @@ function aggregateEvents(events: MatchEvent[], match: Match) {
   for (const ev of events) {
     // Ataques neutros: cuentan como intento sin cambiar marcador.
     if ("kind" in ev && ev.kind === "attackAttempt") {
+      if (ev.freeBall) continue; // pelota directa: no es un ataque
       const teamId = ev.side === "A" ? match.teamAId : match.teamBId;
       const t = ensureTeam(teamId);
       t.attack++;

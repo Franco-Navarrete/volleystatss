@@ -12,7 +12,7 @@ const event = z.union([
   point,
   base.extend({ kind: z.literal("reception"), side, playerId: id, rating: z.enum(["double_positive", "positive", "neutral", "negative", "double_negative", "overpass"]) }),
   base.extend({ kind: z.literal("setting"), side, setterId: id, quality: z.enum(["++", "+", "!", "-", "="]), attackZone: z.enum(["z4", "z3", "z2", "pipe", "back1", "back5", "back"]), attackerId: id.optional(), attackResult: z.enum(["point", "continuity", "error", "blocked"]).optional(), attackDirection: direction, attackSubzone: attack.attackSubzone, rivalBlockerId: attack.rivalBlockerId, attackType: tacticalType, receptionQuality: z.enum(["++", "+", "!", "-", "="]).optional() }),
-  base.extend({ kind: z.literal("attackAttempt"), side, playerId: id.nullable(), isCounter: z.boolean().optional(), ...attack }),
+  base.extend({ kind: z.literal("attackAttempt"), side, playerId: id.nullable(), isCounter: z.boolean().optional(), freeBall: z.boolean().optional(), ...attack }),
   base.extend({ kind: z.literal("defense"), side, playerId: id, rating: z.enum(["excellent", "positive", "controlled", "weak", "error", "neutral"]) }),
   base.extend({ kind: z.literal("sub"), side, playerInId: id, playerOutId: id }),
   base.extend({ kind: z.literal("libero"), side, action: z.enum(["in", "out", "auto_out"]), liberoId: id, replacedId: id, source: z.literal("auto").optional() }),

@@ -241,7 +241,7 @@ export function buildVideoMarks(
         ...base,
         ...common,
         kind: "attack",
-        fundamento: ev.isCounter ? "Contraataque (intento)" : "Ataque (intento)",
+        fundamento: ev.freeBall ? "Pelota directa" : ev.isCounter ? "Contraataque (intento)" : "Ataque (intento)",
         zone: ev.attackZone ?? null,
         result: "Continuidad",
       });

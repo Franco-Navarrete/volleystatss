@@ -156,9 +156,9 @@ export async function downloadSimplifiedMatchPdf(
     const errors = new Map<string, number>();
     for (const ev of match.events) {
       if ("kind" in ev) {
-        if (ev.kind === "attackAttempt" && ev.side === side) {
+        if (ev.kind === "attackAttempt" && ev.side === side && !ev.freeBall) {
           const row = touch(ev.playerId, ev.setNumber);
-          if (row) row.atkTot++;
+          if (row) { row.atkTot++; if (ev.rivalBlockerId) row.atkBl++; }
         }
         if (ev.kind === "reception" && ev.side === side) touch(ev.playerId, ev.setNumber);
         continue;

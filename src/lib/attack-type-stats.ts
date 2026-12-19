@@ -37,6 +37,7 @@ function getRows(match: Match, side?: "A" | "B"): AttackTypeEffectivenessRow[] {
 
   for (const ev of match.events) {
     if (isAttackAttempt(ev)) {
+      if (ev.freeBall) continue;
       if (side && ev.side !== side) continue;
       const key = (ev.attackType ?? "unclassified") as AttackType | "unclassified";
       const b = buckets.get(key) ?? { attempts: 0, kills: 0, errors: 0 };
