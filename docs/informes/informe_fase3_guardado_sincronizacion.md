@@ -33,9 +33,9 @@ La nueva ejecución de sesión compartida se interrumpió antes de sus últimas 
 ## 4. Fallas abiertas
 ### 4.1 Guardado indebido de ligas y equipos en un dispositivo sin datos previos (grave, no corregida)
 - **Qué pasa:** en un navegador que abre la app por primera vez, la app completa ligas y equipos con datos resumidos antes de terminar de leer la nube. El guardado nuevo toma esos datos resumidos como un cambio local y trata de enviarlos.
-- **Vista de entrenador:** intentó guardar las 24 ligas quitando el modo de estadísticas de dos de ellas: «Centro Voley» (entrenador) y «Femenino» (liga). 9 intentos en la nueva ejecución.
+- **Vista de entrenador:** intentó guardar las 24 ligas quitando el modo de estadísticas de dos de ellas: «Centro Voley» (entrenador) y «Femenino» (liga). 10 intentos en la nueva ejecución.
 - **Pantalla de carga con sesión compartida, dispositivo nuevo:** intentó guardar los dos equipos del partido sin liga, categoría, club, género ni dueño. 5 intentos.
-- **Efecto real:** ninguno en la nube, porque la prueba bloqueó los 14 envíos; ligas y equipos siguen idénticos al respaldo. Sin ese bloqueo, esos datos se habrían perdido en la cuenta.
+- **Efecto real:** ninguno en la nube, porque la prueba bloqueó los 15 envíos; ligas y equipos siguen idénticos al respaldo. Sin ese bloqueo, esos datos se habrían perdido en la cuenta.
 - **Origen:** es una regresión del guardado nuevo de esta fase, no un comportamiento anterior como se informó antes.
 - **Corrección propuesta (requiere autorización):** no tomar como cambio local nada de lo ocurrido antes de terminar la lectura inicial de la nube.
 - **Recomendación:** no publicar esta versión ni abrir la vista previa desde un navegador nuevo con sesión compartida hasta corregirlo.
