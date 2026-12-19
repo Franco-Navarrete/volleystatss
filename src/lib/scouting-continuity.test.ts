@@ -95,4 +95,17 @@ describe('Contact continuity and scoring', () => {
       expect(stats.get(receiver)).toMatchObject(rating === 'negative' ? { negative: 1 } : { doubleNegative: 1 });
     } finally { useVolley.setState(previous); }
   });
+  it('gives the rival exactly one point when the attack after a negative reception fails', () => {
+    const previous = useVolley.getState();
+    try {
+      useVolley.setState({ teams: [], matches: [], leagues: [] });
+      const id = useVolley.getState().seedDemoMatch()!;
+      const source = useVolley.getState().matches.find(m => m.id === id)!;
+      useVolley.setState({ matches: [{ ...source, status: 'live', events: [] }] });
+      useVolley.getState().recordReception(id, 'A', source.onCourtA[0]!, 'negative');
+      useVolley.getState().recordPoint(id, 'A', 'attack_error', source.onCourtA[2]!);
+      const result = useVolley.getState().matches[0]!;
+      expect(result.sets[0]).toMatchObject({ scoreA: 0, scoreB: 1 });
+    } finally { useVolley.setState(previous); }
+  });
 });

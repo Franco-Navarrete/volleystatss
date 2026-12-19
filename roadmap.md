@@ -35,7 +35,8 @@
 
 ## Correcciones de scouting
 - [x] Analizar rotación, formaciones y ambos flujos de contactos.
-- [ ] Separar validación reglamentaria de distribución táctica y garantizar seis jugadoras en el motor.
-- [ ] Configurar receptoras y responsabilidades por equipo y rotación.
-- [ ] Continuar recepción negativa con segundo toque y atacante reales en ambos flujos.
-- [ ] Probar rotación, formaciones, continuidad y estadísticas; revisar pantalla y compilación.
+- [x] Separar validación reglamentaria de distribución táctica y garantizar seis jugadoras en el motor.
+- [x] Configurar receptoras y responsabilidades por equipo y rotación.
+- [x] Continuar recepción negativa con segundo toque y atacante reales en ambos flujos.
+- [x] Probar rotación, formaciones, continuidad y estadísticas con pruebas automáticas.
+- [ ] Recorrer en pantalla una recepción negativa completa en un partido en vivo (falta un partido de prueba; no se cargan puntos en partidos reales).
