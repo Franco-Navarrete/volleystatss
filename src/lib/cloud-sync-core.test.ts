@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backoffMs, isContinuation, isStrictlyAhead, mergeMeta, planHydration, stableStringify } from "./cloud-sync-core";
+import { mergeBootMeta, type BootBase, backoffMs, isContinuation, isStrictlyAhead, mergeMeta, planHydration, stableStringify } from "./cloud-sync-core";
 
 const match = (id: string, events: string[], status = "live") => ({ id, status, events: events.map((e) => ({ id: e })) });
 const base = { knownRevs: {}, cloudRevs: {}, deleted: new Set<string>(), pending: new Set<string>(), localNewer: false };
@@ -91,5 +91,58 @@ describe("guardado en la nube: configuración de la cuenta", () => {
     expect(merged.teams.map((t) => t.id)).toEqual(["t1", "t2"]);
     expect(merged.teams[0]?.players).toHaveLength(1);
     expect(merged.matchCategories).toEqual(["Primera", "Sub 14"]);
+  });
+});
+
+describe("arranque en un navegador nuevo: datos incompletos no pisan los de la nube", () => {
+  type T = { id: string; name?: string; leagueId?: string; category?: string; club?: string; gender?: string; ownerId?: string };
+  type L = { id: string; name?: string; statsMode?: string };
+  const cloud = {
+    teams: [{ id: "t1", name: "Banco", leagueId: "l1", category: "Primera", club: "CBN", gender: "F", ownerId: "u1" }] as T[],
+    leagues: [{ id: "l1", name: "Centro Voley", statsMode: "avanzado" }] as L[],
+    customReceptionFormations: {},
+    matchCategories: ["Primera"],
+    referees: ["Ana"],
+    scorekeepers: [],
+  };
+  const emptyBase = (): BootBase<T, L> => ({
+    teams: new Map(), leagues: new Map(), startTeamIds: new Set(), startLeagueIds: new Set(),
+    customReceptionFormations: {}, matchCategories: ["Primera"], referees: [], scorekeepers: [], touched: true,
+  });
+
+  it("equipos y ligas resumidos que la app completó sola no cambian nada de la nube", () => {
+    const base = emptyBase();
+    const summaryTeam: T = { id: "t1", name: "Banco" };
+    const summaryLeague: L = { id: "l1", name: "Centro Voley" };
+    base.teams.set("t1", summaryTeam);
+    base.leagues.set("l1", summaryLeague);
+    const merged = mergeBootMeta(cloud, { ...cloud, teams: [summaryTeam], leagues: [summaryLeague], referees: [] }, base);
+    expect(stableStringify(merged)).toBe(stableStringify(cloud));
+  });
+
+  it("un cambio real hecho durante la carga se conserva sin borrar los demás campos", () => {
+    const base = emptyBase();
+    base.teams.set("t1", { id: "t1", name: "Banco" });
+    const merged = mergeBootMeta(cloud, { ...cloud, teams: [{ id: "t1", name: "Banco Nación" }], referees: ["Luis"] }, base);
+    expect(merged.teams[0]).toEqual({ ...cloud.teams[0], name: "Banco Nación" });
+    expect(merged.leagues).toEqual(cloud.leagues);
+    expect(merged.referees).toEqual(["Ana", "Luis"]);
+  });
+
+  it("un campo vacío nunca reemplaza un valor existente y un equipo nuevo no se descarta", () => {
+    const base = emptyBase();
+    base.teams.set("t1", { id: "t1", name: "Banco", club: "X" });
+    const merged = mergeBootMeta(cloud, { ...cloud, teams: [{ id: "t1", name: "Banco", club: "" }, { id: "t2", name: "Nuevo" }] }, base);
+    expect(merged.teams[0]).toEqual(cloud.teams[0]);
+    expect(merged.teams[1]).toEqual({ id: "t2", name: "Nuevo" });
+  });
+
+  it("un equipo viejo del dispositivo que ya no está en la nube no reaparece", () => {
+    const base = emptyBase();
+    const old: T = { id: "t9", name: "Viejo" };
+    base.teams.set("t9", old);
+    base.startTeamIds.add("t9");
+    const merged = mergeBootMeta(cloud, { ...cloud, teams: [old] }, base);
+    expect(merged.teams.map((t) => t.id)).toEqual(["t1"]);
   });
 });

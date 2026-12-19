@@ -156,3 +156,88 @@ export function mergeMeta<T extends TeamLike, L extends LeagueLike>(
     scorekeepers: dedupCI([...local.scorekeepers, ...(cloud?.scorekeepers ?? [])]).sort((a, b) => a.localeCompare(b)),
   };
 }
+
+export type BootBase<T extends { id: string }, L extends { id: string }> = {
+  /** Primer valor visto de cada equipo/liga desde que se abrió la app (antes de leer la nube). */
+  teams: Map<string, T>;
+  leagues: Map<string, L>;
+  /** Los que ya estaban en el dispositivo al abrir. */
+  startTeamIds: Set<string>;
+  startLeagueIds: Set<string>;
+  customReceptionFormations: Record<string, unknown>;
+  matchCategories: string[];
+  referees: string[];
+  scorekeepers: string[];
+  touched: boolean;
+};
+
+const isEmptyValue = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+
+/**
+ * Aplica sobre los elementos de la nube solo los campos que cambiaron en el dispositivo mientras
+ * se leía la nube. Un campo vacío o ausente nunca reemplaza un valor existente, y un elemento que
+ * la app completó sola (sin cambios posteriores) nunca reemplaza al de la nube.
+ */
+export function overlayBootEdits<T extends { id: string }>(cloud: T[], local: T[], base: ReadonlyMap<string, T>, startIds: ReadonlySet<string>): T[] {
+  const localById = new Map(local.map((x) => [x.id, x]));
+  const cloudIds = new Set(cloud.map((x) => x.id));
+  const out = cloud.map((c) => {
+    const l = localById.get(c.id) as Record<string, unknown> | undefined;
+    const b = base.get(c.id) as Record<string, unknown> | undefined;
+    if (!l || !b) return c;
+    const cr = c as Record<string, unknown>;
+    let next = c;
+    for (const k of Object.keys(l)) {
+      const lv = l[k];
+      if (k === "id" || isEmptyValue(lv)) continue;
+      const lj = stableStringify(lv);
+      if (lj === stableStringify(b[k]) || lj === stableStringify(cr[k])) continue;
+      next = { ...next, [k]: lv };
+    }
+    return next;
+  });
+  for (const l of local) {
+    if (cloudIds.has(l.id)) continue;
+    // Solo existe en el dispositivo: se conserva si es nuevo o si se modificó durante la carga.
+    const b = base.get(l.id);
+    if (!startIds.has(l.id) || !b || stableStringify(l) !== stableStringify(b)) out.push(l);
+  }
+  return out;
+}
+
+type FullMeta<T, L> = {
+  teams: T[];
+  leagues: L[];
+  customReceptionFormations: Record<string, unknown>;
+  matchCategories: string[];
+  referees: string[];
+  scorekeepers: string[];
+};
+
+const addedItems = (cloud: string[], local: string[], base: string[]) => {
+  const known = new Set(base.map((v) => v.trim().toLowerCase()));
+  const added = local.filter((v) => !known.has(v.trim().toLowerCase()));
+  return added.length === 0 ? cloud : dedupCI([...cloud, ...added]);
+};
+
+/** Datos de la nube más las modificaciones hechas en el dispositivo durante la lectura inicial. */
+export function mergeBootMeta<T extends { id: string }, L extends { id: string }>(
+  cloud: FullMeta<T, L>,
+  local: FullMeta<T, L>,
+  base: BootBase<T, L>,
+): FullMeta<T, L> {
+  const formations = { ...cloud.customReceptionFormations };
+  for (const k of Object.keys(local.customReceptionFormations)) {
+    const lv = local.customReceptionFormations[k];
+    if (isEmptyValue(lv) || stableStringify(lv) === stableStringify(base.customReceptionFormations[k])) continue;
+    formations[k] = lv;
+  }
+  return {
+    teams: overlayBootEdits(cloud.teams, local.teams, base.teams, base.startTeamIds),
+    leagues: overlayBootEdits(cloud.leagues, local.leagues, base.leagues, base.startLeagueIds),
+    customReceptionFormations: formations,
+    matchCategories: addedItems(cloud.matchCategories, local.matchCategories, base.matchCategories),
+    referees: addedItems(cloud.referees, local.referees, base.referees),
+    scorekeepers: addedItems(cloud.scorekeepers, local.scorekeepers, base.scorekeepers),
+  };
+}

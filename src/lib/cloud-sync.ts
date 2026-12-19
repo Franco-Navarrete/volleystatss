@@ -8,7 +8,7 @@ import {
 } from "./volley-store";
 import { isDeletedLeagueCandidate } from "@/lib/league-deletions";
 import { getDeletedMatchIds } from "@/lib/match-deletions";
-import { backoffMs, isContinuation, mergeMeta, planHydration, stableStringify, type CloudMeta } from "./cloud-sync-core";
+import { backoffMs, isContinuation, mergeBootMeta, mergeMeta, planHydration, stableStringify, type BootBase, type CloudMeta } from "./cloud-sync-core";
 import { useCloudSyncStatus, type SyncConflict, type SyncPhase } from "./cloud-sync-status";
 
 /**
@@ -55,6 +55,16 @@ let hydrated = false;
 let hydrating = false;
 /** Dispositivo que venía del guardado anterior (sin lista de pendientes). */
 let legacyStart = false;
+/** Había datos en este dispositivo al abrir la app (antes de cualquier lectura). */
+let hadLocalAtStart = false;
+/** Momento del último cambio local registrado en una sesión anterior. */
+let startLocalTs = 0;
+/**
+ * Mientras no termina la lectura inicial de la nube, los cambios de equipos, ligas y listas no se
+ * marcan para guardar: se anotan acá junto con el primer valor visto de cada elemento. Al terminar
+ * la lectura, solo lo que cambió respecto de ese primer valor se aplica sobre los datos de la nube.
+ */
+let boot: BootBase<Team, League> | null = null;
 let loadError: string | null = null;
 let pendingMatches = new Set<string>();
 /** Contador de cambios por partido: un guardado solo limpia el pendiente si nada cambió mientras viajaba. */
@@ -244,7 +254,9 @@ async function hydrate(userId: string, gen: number) {
   const st = useVolley.getState();
   const legacy = legacyStart;
   const hasLocal = st.teams.length > 0 || st.matches.length > 0 || st.leagues.length > 0;
-  const localNewer = legacy && getLocalTs() > cloudTs;
+  // Solo cuenta lo que ya estaba en el dispositivo al abrir: lo que la app completó sola
+  // durante la carga no convierte a esta copia en "más nueva" que la nube.
+  const localNewer = legacy && hadLocalAtStart && startLocalTs > cloudTs;
   const plan = planHydration({
     local: st.matches,
     cloud: cloud ? (cloud.matches ?? []) : null,
@@ -254,28 +266,45 @@ async function hydrate(userId: string, gen: number) {
     deleted,
     localNewer,
   });
-  const keepLocalMeta = pendingMeta || (hasLocal && (cloud === null || localNewer));
-  applyRemote({
-    matches: plan.matches,
-    ...(cloud && !keepLocalMeta
-      ? {
-          teams: cloud.teams ?? [],
-          leagues: cloud.leagues ?? [],
-          customReceptionFormations: cloud.customReceptionFormations ?? {},
-          ...(cloud.matchCategories ? { matchCategories: cloud.matchCategories } : {}),
-          ...(cloud.referees ? { referees: cloud.referees } : {}),
-          ...(cloud.scorekeepers ? { scorekeepers: cloud.scorekeepers } : {}),
-        }
-      : {}),
-  });
+  // pendingMeta acá solo puede venir de una sesión anterior (cambios reales sin confirmar).
+  const keepLocalMeta = cloud === null ? hasLocal : pendingMeta || localNewer;
+  const base = boot;
+  boot = null;
+  let cloudMetaJson: string | null = null;
+  let bootEdits = false;
+  if (cloud && !keepLocalMeta) {
+    const cloudMeta = {
+      teams: cloud.teams ?? [],
+      leagues: cloud.leagues ?? [],
+      customReceptionFormations: (cloud.customReceptionFormations ?? {}) as Record<string, unknown>,
+      matchCategories: cloud.matchCategories ?? base?.matchCategories ?? st.matchCategories ?? [],
+      referees: cloud.referees ?? base?.referees ?? st.referees ?? [],
+      scorekeepers: cloud.scorekeepers ?? base?.scorekeepers ?? st.scorekeepers ?? [],
+    };
+    cloudMetaJson = stableStringify(cloudMeta);
+    const merged = base?.touched ? mergeBootMeta<Team, League>(cloudMeta, localMeta(), base) : cloudMeta;
+    bootEdits = merged !== cloudMeta && stableStringify(merged) !== cloudMetaJson;
+    applyRemote({
+      matches: plan.matches,
+      teams: merged.teams,
+      leagues: merged.leagues,
+      customReceptionFormations: merged.customReceptionFormations as CustomReceptionFormations,
+      matchCategories: merged.matchCategories,
+      referees: merged.referees,
+      scorekeepers: merged.scorekeepers,
+    });
+  } else {
+    applyRemote({ matches: plan.matches });
+  }
   pendingMatches = new Set(plan.pending);
   if (inflight && !pendingMatches.has(inflight.matchId)) {
     inflight = null;
     persistInflight();
   }
-  pendingMeta = keepLocalMeta;
+  pendingMeta = keepLocalMeta || bootEdits;
+  if (bootEdits) metaSeq += 1;
   knownRevs = plan.revs;
-  if (!keepLocalMeta) syncedMetaJson = stableStringify(localMeta());
+  if (!keepLocalMeta) syncedMetaJson = cloudMetaJson ?? stableStringify(localMeta());
   if (!hasPending() && cloudTs) setLocalTs(cloudTs);
   hydrated = true;
   persistOutbox();
@@ -474,6 +503,20 @@ export async function startCloudSync(userId: string, email: string | null) {
   knownRevs = readJson<Record<string, number>>(revsKey(userId)) ?? {};
   inflight = readJson<Inflight>(inflightKey(userId));
   if (inflight) pendingMatches.add(inflight.matchId);
+  const s0 = useVolley.getState();
+  hadLocalAtStart = s0.teams.length > 0 || s0.matches.length > 0 || s0.leagues.length > 0;
+  startLocalTs = getLocalTs();
+  boot = {
+    teams: new Map(s0.teams.map((t) => [t.id, t])),
+    leagues: new Map(s0.leagues.map((l) => [l.id, l])),
+    startTeamIds: new Set(s0.teams.map((t) => t.id)),
+    startLeagueIds: new Set(s0.leagues.map((l) => l.id)),
+    customReceptionFormations: (s0.customReceptionFormations ?? {}) as Record<string, unknown>,
+    matchCategories: s0.matchCategories ?? [],
+    referees: s0.referees ?? [],
+    scorekeepers: s0.scorekeepers ?? [],
+    touched: false,
+  };
   publish();
 
   // Se registra antes de leer la nube: lo que se cargue mientras tanto también queda en cola.
@@ -499,9 +542,16 @@ export async function startCloudSync(userId: string, email: string | null) {
       next.referees !== prev.referees ||
       next.scorekeepers !== prev.scorekeepers
     ) {
-      pendingMeta = true;
-      metaSeq += 1;
-      changed = true;
+      if (hydrated || !boot) {
+        pendingMeta = true;
+        metaSeq += 1;
+        changed = true;
+      } else {
+        // Todavía no terminó la lectura inicial: no se habilita ningún guardado de equipos ni ligas.
+        for (const t of next.teams) if (!boot.teams.has(t.id)) boot.teams.set(t.id, t);
+        for (const l of next.leagues) if (!boot.leagues.has(l.id)) boot.leagues.set(l.id, l);
+        boot.touched = true;
+      }
     }
     if (!changed) return;
     setLocalTs(Date.now());
@@ -561,6 +611,9 @@ export function stopCloudSync() {
   hydrated = false;
   hydrating = false;
   legacyStart = false;
+  hadLocalAtStart = false;
+  startLocalTs = 0;
+  boot = null;
   loadError = null;
   pendingMatches = new Set();
   pendingMeta = false;
