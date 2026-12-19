@@ -3,7 +3,8 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { TeamBadge } from "@/components/TeamBadge";
 import { useAuthUser } from "@/hooks/use-auth";
-import { useAllUsersAppState } from "@/hooks/use-all-app-state";
+import { useAdminMatchState } from "@/hooks/use-all-app-state";
+import { useCloudSyncStatus } from "@/lib/cloud-sync-status";
 import {
   computeMatchStats, computeSetStats, computeReceptionStats, setsWon, useVolley, getSetDuration, formatDurationMs, formatLocalTime,
   getMatchStatsMode,
@@ -69,7 +70,12 @@ function StatsPage() {
   const leagues = useVolley((s) => s.leagues);
 
   const { user } = useAuthUser();
-  const adminAll = useAllUsersAppState();
+  const syncPhase = useCloudSyncStatus((st) => st.phase);
+  const missingLocally = !matchBase || !teamsBase.some((t) => t.id === matchBase.teamAId) || !teamsBase.some((t) => t.id === matchBase.teamBId);
+  const adminAll = useAdminMatchState(
+    matchIdParam,
+    user?.email === "franco.e.navarrete@gmail.com" && missingLocally && syncPhase !== "loading",
+  );
   
   const { hasAccess: coachOverride } = useCoachAccess();
   const { isPlanilleroOnly, checking: checkingPlanillero } = useIsPlanilleroOnly();
@@ -117,8 +123,9 @@ function StatsPage() {
 
   const showPlanilleroGate = !checkingPlanillero && isPlanilleroOnly && !isSuperAdmin;
   const isLoadingGlobal = isSuperAdmin && adminAll.isLoading;
-  const showSyncing = (!match || !teamA || !teamB || !stats) && isLoadingGlobal;
-  const showNotFound = (!match || !teamA || !teamB || !stats) && !isLoadingGlobal;
+  const cloudLoading = syncPhase === "loading";
+  const showSyncing = (!match || !teamA || !teamB || !stats) && (isLoadingGlobal || cloudLoading);
+  const showNotFound = (!match || !teamA || !teamB || !stats) && !isLoadingGlobal && !cloudLoading;
 
 
 

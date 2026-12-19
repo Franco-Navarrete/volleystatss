@@ -15,6 +15,8 @@ import { CoachLiveDashboard } from "@/components/live/CoachLiveDashboard";
 import { useCloudTeams } from "@/hooks/use-cloud-teams";
 import { useCoachAccess } from "@/hooks/use-coach-access";
 import type { LiveSnapshot } from "@/lib/coach/live-contract";
+import { CloudSaveStatus } from "@/components/CloudSaveStatus";
+import { markMatchDirty } from "@/lib/cloud-sync";
 
 type Pending = { operationId: string; expectedVersion: number; match: Match };
 
@@ -68,6 +70,8 @@ export function LiveScoutingBridge({ matchId, snapshot, canViewLocal = false }: 
         const result = await commit({ data: { matchId, ...pending } });
         if (stopped) return;
         version = result.version; confirmed = JSON.stringify(pending.match); pending = null; localStorage.removeItem(key); setError(""); setStatus("confirmed");
+        // La copia general del partido se actualiza recién ahora, con la versión ya confirmada por la sesión.
+        markMatchDirty(matchId);
         refresh();
       } catch (e) {
         if (stopped) return;
@@ -105,6 +109,7 @@ export function LiveScoutingBridge({ matchId, snapshot, canViewLocal = false }: 
       {remote.data?.permissions.can_create_observations && <Button size="sm" variant="ghost" onClick={() => setShowNotes(true)}><MessageSquare /> Observación</Button>}
     </>}
     {error && <span role="alert" className="text-destructive break-words">{error}</span>}
+    <CloudSaveStatus matchId={matchId} />
     {localAvailable && <Dialog open={showCoach} onOpenChange={setShowCoach}><DialogContent className="max-w-7xl max-h-[90dvh] overflow-y-auto"><DialogHeader><DialogTitle>Vista de entrenador</DialogTitle></DialogHeader><div><Button size="sm" variant="outline" onClick={() => setShowCoach(false)}><RotateCcw /> Volver al scouting</Button></div><CoachLiveDashboard match={snapshot.match} teamA={snapshot.teamA} teamB={snapshot.teamB} coachSide={assignedTeam?.id === snapshot.teamB.id ? "B" : "A"} /></DialogContent></Dialog>}
     <Dialog open={showActivate} onOpenChange={setShowActivate}><DialogContent><DialogHeader><DialogTitle>Habilitar consulta compartida</DialogTitle></DialogHeader>
       <p className="text-sm text-muted-foreground">Se usará el partido guardado. La carga queda asignada explícitamente a un estadista; el entrenador consulta sin modificarlo.</p>

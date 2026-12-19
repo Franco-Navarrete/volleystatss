@@ -7,7 +7,9 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { authorizeAndDeleteMatch, authorizeAndFinishMatch } from "@/lib/match-permissions.functions";
 import { useCallback, useEffect, useMemo, useRef, useState, Suspense } from "react";
-import { useAllUsersAppState } from "@/hooks/use-all-app-state";
+import { useAdminMatchState } from "@/hooks/use-all-app-state";
+import { useCloudSyncStatus } from "@/lib/cloud-sync-status";
+import { retryCloudSync } from "@/lib/cloud-sync";
 
 import {
   Volleyball,
@@ -251,7 +253,15 @@ function LiveMatch() {
   const leagues = useVolley((s) => s.leagues);
   const { user } = useAuthUser();
   const { data: authorizedTeams = [] } = useCloudTeams();
-  const adminAll = useAllUsersAppState();
+  const syncPhase = useCloudSyncStatus((st) => st.phase);
+  // Solo el super administrador que abre un partido que no está en su cuenta necesita buscarlo
+  // en otra; se trae ese único partido, nunca los datos completos de todas las cuentas.
+  const ownMatch = volleyMatches.find((m) => m.id === matchIdParam);
+  const missingLocally = !ownMatch || !teamsBase.some((t) => t.id === ownMatch.teamAId) || !teamsBase.some((t) => t.id === ownMatch.teamBId);
+  const adminAll = useAdminMatchState(
+    matchIdParam,
+    user?.email === "franco.e.navarrete@gmail.com" && missingLocally && syncPhase !== "loading",
+  );
   const { isAdmin } = useIsAdmin();
   const { hasAccess: coachAccess, checking: checkingCoach } = useCoachAccess();
   const { isPlanilleroOnly, checking: checkingPlanillero } = useIsPlanilleroOnly();
@@ -536,8 +546,10 @@ function LiveMatch() {
   const analysisMode = useWorkspaceStore((s) => s.analysisMode);
 
   const isLoadingGlobal = isSuperAdmin && adminAll.isLoading;
-  const showSyncing = ((!match || !teamA || !teamB) && (isLoadingGlobal || checkingCoach || checkingPlanillero || liveAccess.isPending)) || (isSuperAdmin && (checkingCoach || checkingPlanillero));
-  const showNotFound = (!match || !teamA || !teamB) && !isLoadingGlobal && !checkingCoach && !checkingPlanillero && !liveAccess.isPending;
+  const cloudLoading = syncPhase === "loading";
+  const cloudUnreadable = syncPhase === "load-error";
+  const showSyncing = ((!match || !teamA || !teamB) && (isLoadingGlobal || cloudLoading || checkingCoach || checkingPlanillero || liveAccess.isPending)) || (isSuperAdmin && (checkingCoach || checkingPlanillero));
+  const showNotFound = (!match || !teamA || !teamB) && !isLoadingGlobal && !cloudLoading && !checkingCoach && !checkingPlanillero && !liveAccess.isPending;
 
   useEffect(() => {
     if (match?.status === "finished") return;
@@ -582,12 +594,15 @@ function LiveMatch() {
               <X className="w-8 h-8 text-destructive" />
             </div>
           </div>
-          <h1 className="text-2xl font-bold mb-2">Partido no encontrado</h1>
+          <h1 className="text-2xl font-bold mb-2">{cloudUnreadable ? "No se pudo leer la nube" : "Partido no encontrado"}</h1>
           <p className="text-muted-foreground mb-6 max-w-sm mx-auto">
-            No pudimos encontrar el partido o no tenés permisos para verlo.
+            {cloudUnreadable
+              ? "El partido no está en este dispositivo y la nube no respondió. Se está reintentando; no se perdió ningún dato."
+              : "No pudimos encontrar el partido o no tenés permisos para verlo."}
           </p>
           <div className="flex flex-col gap-2 w-full max-w-xs mx-auto">
-            <Button asChild variant="default">
+            {cloudUnreadable && <Button variant="default" onClick={() => retryCloudSync()}>Reintentar ahora</Button>}
+            <Button asChild variant={cloudUnreadable ? "outline" : "default"}>
               <Link to="/matches">Volver a Partidos</Link>
             </Button>
           </div>

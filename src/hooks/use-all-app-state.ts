@@ -17,28 +17,40 @@ interface MergedAppState {
   leagues: League[];
 }
 
+/** Mínimo entre dos descargas provocadas por cambios de otras cuentas. */
+const REFRESH_THROTTLE_MS = 60_000;
+
 /**
  * Para administradores: trae los `app_state` de todos los usuarios y los une
- * por id. Permite ver partidos, equipos y ligas creados por cualquier perfil.
- * RLS ya permite a los admins leer todas las filas de `app_state`.
+ * por id. Es una lectura pesada (todas las cuentas), por eso solo se usa en
+ * los listados, no se repite por reloj corto y los avisos en vivo se agrupan.
+ * La pantalla de un partido usa `useAdminMatchState`, que trae solo ese partido.
  */
-export function useAllUsersAppState() {
+export function useAllUsersAppState(options: { enabled?: boolean } = {}) {
   const { isAdmin, user, checking } = useIsAdmin();
   const isSuperAdmin = user?.email === "franco.e.navarrete@gmail.com";
-  const enabled = !checking && (isAdmin || isSuperAdmin);
+  const enabled = (options.enabled ?? true) && !checking && (isAdmin || isSuperAdmin);
   const queryClient = useQueryClient();
 
-  // Tiempo real: cualquier cambio de estado de cualquier usuario refresca la
-  // vista del admin (partidos en vivo se actualizan solos).
   useEffect(() => {
     if (!enabled) return;
+    let last = Date.now();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const refresh = () => {
+      if (timer) return;
+      const wait = Math.max(0, REFRESH_THROTTLE_MS - (Date.now() - last));
+      timer = setTimeout(() => {
+        timer = null;
+        last = Date.now();
+        void queryClient.invalidateQueries({ queryKey: ["admin-all-app-state"] });
+      }, wait);
+    };
     const channel = supabase
-      .channel("admin-app-state-live")
-      .on("postgres_changes", { event: "*", schema: "public", table: "app_state" }, () => {
-        queryClient.invalidateQueries({ queryKey: ["admin-all-app-state"] });
-      })
+      .channel(`admin-app-state-live-${crypto.randomUUID()}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "app_state" }, refresh)
       .subscribe();
     return () => {
+      if (timer) clearTimeout(timer);
       void supabase.removeChannel(channel);
     };
   }, [enabled, queryClient]);
@@ -46,9 +58,9 @@ export function useAllUsersAppState() {
   return useQuery<MergedAppState>({
     queryKey: ["admin-all-app-state"],
     enabled,
-    staleTime: 5_000,
-    // Respaldo por si el canal en vivo se cae (redes móviles / payload grande).
-    refetchInterval: enabled ? 8_000 : false,
+    staleTime: REFRESH_THROTTLE_MS,
+    // Respaldo lento por si el canal en vivo se cae.
+    refetchInterval: enabled ? 5 * 60_000 : false,
     refetchOnWindowFocus: true,
 
     queryFn: async () => {
@@ -68,6 +80,29 @@ export function useAllUsersAppState() {
         teams: [...teams.values()],
         leagues: [...leagues.values()],
       };
+    },
+  });
+}
+
+/**
+ * Para el super administrador que abre un partido de otra cuenta: trae solo
+ * ese partido y sus dos equipos (la base valida el rol), en lugar de todas las cuentas.
+ */
+export function useAdminMatchState(matchId: string, wanted: boolean) {
+  const { isAdmin, user, checking } = useIsAdmin();
+  const isSuperAdmin = user?.email === "franco.e.navarrete@gmail.com";
+  const enabled = wanted && !!matchId && !checking && (isAdmin || isSuperAdmin);
+  return useQuery<MergedAppState>({
+    queryKey: ["admin-match-state", matchId],
+    enabled,
+    staleTime: 5_000,
+    refetchInterval: enabled ? 10_000 : false,
+    refetchOnWindowFocus: true,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("admin_get_match", { _match: matchId });
+      if (error) throw error;
+      const found = data as unknown as { match?: Match; teams?: Team[] } | null;
+      return { matches: found?.match ? [found.match] : [], teams: found?.teams ?? [], leagues: [] };
     },
   });
 }

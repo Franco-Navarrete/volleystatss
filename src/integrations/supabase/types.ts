@@ -571,6 +571,34 @@ export type Database = {
           },
         ]
       }
+      match_sync_state: {
+        Row: {
+          event_count: number
+          last_op: string | null
+          match_id: string
+          rev: number
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          event_count?: number
+          last_op?: string | null
+          match_id: string
+          rev?: number
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          event_count?: number
+          last_op?: string | null
+          match_id?: string
+          rev?: number
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       match_videos: {
         Row: {
           created_at: string
@@ -1307,6 +1335,7 @@ export type Database = {
           user_id: string
         }[]
       }
+      admin_get_match: { Args: { _match: string }; Returns: Json }
       admin_user_search: {
         Args: {
           _club: string
@@ -1482,6 +1511,16 @@ export type Database = {
       review_team_membership_link: {
         Args: { _member_id: string; _player_id: string }
         Returns: string
+      }
+      save_account_meta: { Args: { _meta: Json }; Returns: Json }
+      save_match_state: {
+        Args: {
+          _base_rev?: number
+          _force?: boolean
+          _match: Json
+          _op: string
+        }
+        Returns: Json
       }
       set_live_note_status: {
         Args: { _actor: string; _note: string; _status: string }
