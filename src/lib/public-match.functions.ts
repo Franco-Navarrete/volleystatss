@@ -113,7 +113,7 @@ export const upsertPublicMatch = createServerFn({ method: "POST" })
       const { error } = await supabase
         .from("public_matches")
         .update({
-          data: data.snapshot as unknown as Json,
+          data: data.snapshot as unknown as NonNullable<Json>,
           is_public: data.isPublic ?? existing.is_public,
         })
         .eq("id", existing.id);
@@ -137,7 +137,7 @@ export const upsertPublicMatch = createServerFn({ method: "POST" })
       id: slug,
       match_id: data.matchId,
       owner_id: userId,
-      data: data.snapshot as unknown as Json,
+      data: data.snapshot as unknown as NonNullable<Json>,
       is_public: data.isPublic ?? true,
     });
     if (error) throw error;

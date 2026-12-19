@@ -1,3 +1,6 @@
+import { validateReceivingPositions } from "@/lib/formations/position-validation";
+import { getRotationFromCourt, type RotationPosition } from "@/lib/formations/engine";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useMemo, useRef, useState } from "react";
 import { RotateCcw, Trash2, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -23,12 +26,32 @@ import {
  */
 export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) {
   const customs = useVolley((s) => s.customReceptionFormations);
-  const setSlot = useVolley((s) => s.setReceptionSlot);
+  const legacySetSlot = useVolley((s) => s.setReceptionSlot);
+  const updateTeam = useVolley(s => s.updateTeam);
+  const storedTeam = useVolley(s => s.teams.find(t => t.id === previewTeam?.id));
+  const team = storedTeam ?? previewTeam;
+  const [regulatory, setRegulatory] = useState(false);
   const resetRot = useVolley((s) => s.resetReceptionRotation);
   const resetAll = useVolley((s) => s.resetAllReceptionFormations);
   const [rotation, setRotation] = useState<Rotation>(1);
   const courtRef = useRef<HTMLDivElement | null>(null);
   const [dragging, setDragging] = useState<TacticalRole | null>(null);
+
+  const plan = team?.receptionPlans?.[rotation];
+  const receivers = plan?.receivers ?? ["outside_front", "outside_back", "libero"];
+  const savePlan = (patch: Partial<import("@/lib/formations/types").ReceptionPlan>) => {
+    if (!team) return;
+    updateTeam(team.id, { receptionPlans: { ...team.receptionPlans, [rotation]: {
+      receivers, positions: plan?.positions ?? customs?.[rotation] ?? {}, ...plan, ...patch,
+    } } });
+  };
+  const setSlot = (r: Rotation, role: TacticalRole, pos: { x: number; y: number }) => {
+    if (!team) return legacySetSlot(r, role, pos);
+    if (regulatory) {
+      const slot = slots.find(s => s.role === role);
+      if (slot?.rotationPosition) savePlan({ regulatoryPositions: { ...regulatoryPositions, [slot.rotationPosition]: pos } });
+    } else savePlan({ positions: { ...plan?.positions, [role]: pos } });
+  };
 
   const { slots } = useMemo(() => {
     // Lineup dummy con IDs sintéticos para que se dibujen las 6 posiciones.
@@ -42,18 +65,20 @@ export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) 
       libero: "L",
       liberoReplaces: "middle2" as const,
     };
-    const onCourt = ["A", "P1", "M1", "O", "P2", "M2"];
+    const onCourt = ["A", "P1", "M1", "O", "P2", "L"];
+    while (getRotationFromCourt(onCourt, "A") !== rotation) onCourt.push(onCourt.shift()!);
     const resolved = resolveFormation({
       system: "5-1",
       rotation,
       lineup: dummyLineup,
       phase: "reception",
       customs,
+      receptionPlan: plan,
       liberoOnCourt: true,
       onCourt,
     });
     return { slots: resolved.slots };
-  }, [rotation, customs]);
+  }, [rotation, customs, plan]);
 
   const previewPlayers = useMemo(() => {
     if (!previewTeam) return {} as Partial<Record<TacticalRole, string>>;
@@ -89,7 +114,19 @@ export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) 
 
   const endDrag = () => setDragging(null);
 
-  const hasOverride = !!customs?.[rotation] && Object.keys(customs[rotation]!).length > 0;
+  const hasOverride = !!plan || !!customs?.[rotation];
+  const defaults: Record<RotationPosition, { x: number; y: number }> = {
+    1: { x: 82, y: 80 }, 2: { x: 82, y: 20 }, 3: { x: 50, y: 20 },
+    4: { x: 18, y: 20 }, 5: { x: 18, y: 80 }, 6: { x: 50, y: 80 },
+  };
+  const regulatoryPositions = { ...defaults, ...plan?.regulatoryPositions };
+  const issues = regulatory ? validateReceivingPositions((Object.entries(regulatoryPositions)).map(([position, pos]) => ({ position: Number(position) as RotationPosition, ...pos })), { receiving: true, beforeServe: true }) : [];
+  const reset = (all: boolean) => {
+    if (!team) return all ? resetAll() : resetRot(rotation);
+    const next = { ...team.receptionPlans };
+    if (all) updateTeam(team.id, { receptionPlans: {} });
+    else { delete next[rotation]; updateTeam(team.id, { receptionPlans: next }); }
+  };
 
   return (
     <div className="space-y-3">
@@ -120,7 +157,7 @@ export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) 
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => resetRot(rotation)}
+            onClick={() => reset(false)}
             disabled={!hasOverride}
             title="Restaurar esta rotación"
           >
@@ -132,7 +169,7 @@ export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) 
             variant="ghost"
             onClick={() => {
               if (confirm("¿Restaurar TODAS las rotaciones a la formación por defecto?")) {
-                resetAll();
+                reset(true);
               }
             }}
             title="Restaurar todas"
@@ -143,6 +180,18 @@ export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) 
         </div>
       </div>
 
+      <h3 className="font-bold">{team?.name ?? "Recepción"}</h3>
+      <div className="flex gap-2">
+        <Button size="sm" variant={!regulatory ? "default" : "outline"} onClick={() => setRegulatory(false)}>Distribución táctica</Button>
+        <Button size="sm" variant={regulatory ? "default" : "outline"} onClick={() => setRegulatory(true)}>Antes del saque</Button>
+      </div>
+      {!regulatory && <div className="space-y-2">
+        <p className="text-xs">Receptoras: {receivers.length}. Elegí dos, tres, cuatro u otra cantidad.</p>
+        <div className="flex flex-wrap gap-3">{slots.map(slot => <label key={slot.role} className="flex items-center gap-1 text-xs">
+          <Checkbox checked={receivers.includes(slot.role)} onCheckedChange={checked => savePlan({ receivers: checked ? [...receivers, slot.role] : receivers.filter(r => r !== slot.role) })} />{ROLE_LABEL[slot.role]}
+        </label>)}</div>
+      </div>}
+      {regulatory && <p className="text-xs text-muted-foreground">Ubicaciones de apoyo antes del saque receptor, no posiciones tácticas. {issues.length ? issues.join(" ") : "Orden relativo correcto."}</p>}
       <div className="flex gap-1 flex-wrap">
         {([1, 2, 3, 4, 5, 6] as Rotation[]).map((r) => (
           <button
@@ -186,8 +235,8 @@ export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) 
               onPointerDown={beginDrag(slot.role)}
               className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center cursor-grab active:cursor-grabbing"
               style={{
-                left: `${slot.x}%`,
-                top: `${slot.y}%`,
+                left: `${regulatory && slot.rotationPosition ? regulatoryPositions[slot.rotationPosition].x : slot.x}%`,
+                top: `${regulatory && slot.rotationPosition ? regulatoryPositions[slot.rotationPosition].y : slot.y}%`,
                 zIndex: active ? 30 : 10,
               }}
             >
@@ -209,9 +258,7 @@ export function FormationEditor({ previewTeam }: { previewTeam?: Team | null }) 
       </div>
 
       <p className="text-[11px] text-muted-foreground leading-tight">
-        Arrastrá cada jugadora a la zona deseada. Los cambios se guardan
-        automáticamente y se aplican a todos los equipos y partidos. Las
-        rotaciones con posiciones personalizadas quedan marcadas con un anillo.
+        Arrastrá los apoyos o posiciones tácticas. Se guardan por equipo y rotación sin cambiar la formación oficial. Después del saque no se validan desplazamientos tácticos.
       </p>
     </div>
   );

@@ -21,6 +21,8 @@ import {
   type DefenseRating,
   SETTING_ATTACK_ZONE_LABEL,
 } from "@/lib/volley-store";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AttackDirectionGrid } from "@/components/court/AttackDirectionGrid";
 
 interface Props {
@@ -258,7 +260,7 @@ export function IntegratedRallyDialog({
     () => onCourt.map((id) => team.players.find((p) => p.id === id)).filter((p): p is Player => !!p),
     [onCourt, team.players],
   );
-  const setter = useMemo(
+  const defaultSetter = useMemo(
     () => playersOnCourt.find((p) => p.position === "armador") ?? playersOnCourt[0],
     [playersOnCourt],
   );
@@ -287,6 +289,8 @@ export function IntegratedRallyDialog({
     () => (initialAttackerId ? getZoneForPlayer(onCourt, team.players, initialAttackerId, setRoles) : null),
     [initialAttackerId, onCourt, team.players, setRoles],
   );
+  const [selectedSetterId, setSelectedSetterId] = useState<string | null>(null);
+  const setter = playersOnCourt.find(p => p.id === selectedSetterId) ?? defaultSetter;
   const [step, setStep] = useState<Step>(initialStep);
   const [zone, setZone] = useState<SettingAttackZone | null>(initialZone);
   const [attackerId, setAttackerId] = useState<string | null>(initialAttackerId ?? null);
@@ -302,6 +306,7 @@ export function IntegratedRallyDialog({
   useEffect(() => { setFadeKey((k) => k + 1); }, [step]);
 
   useEffect(() => {
+    setSelectedSetterId(null);
     setStep(initialStep);
     setZone(initialZone);
     setAttackerId(initialAttackerId ?? null);
@@ -618,6 +623,11 @@ export function IntegratedRallyDialog({
 
             {step === "zone" && (
               <div className="space-y-2">
+                <Label htmlFor="rally-setter">Armadora / segundo toque</Label>
+                <Select value={setter?.id ?? ""} onValueChange={setSelectedSetterId}>
+                  <SelectTrigger id="rally-setter"><SelectValue /></SelectTrigger>
+                  <SelectContent>{playersOnCourt.map(p => <SelectItem key={p.id} value={p.id}>#{p.number} {p.name}</SelectItem>)}</SelectContent>
+                </Select>
                 <div className="grid grid-cols-3 gap-2">
                   {ZONE_ORDER.map((z, i) => {
                     const pid = zoneAssignments[z];
@@ -644,7 +654,12 @@ export function IntegratedRallyDialog({
             )}
 
             {step === "direction" && (
-              <div>
+              <div className="space-y-2">
+                <Label htmlFor="rally-attacker">Atacante real</Label>
+                <Select value={attackerId ?? ""} onValueChange={setAttackerId}>
+                  <SelectTrigger id="rally-attacker"><SelectValue /></SelectTrigger>
+                  <SelectContent>{playersOnCourt.map(p => <SelectItem key={p.id} value={p.id}>#{p.number} {p.name}</SelectItem>)}</SelectContent>
+                </Select>
                 <AttackDirectionGrid onPick={pickDirection} value={direction} subValue={subzone} />
                 <p className="mt-2 text-[11px] text-center text-muted-foreground">
                   Tocá la zona (1–9) y luego el cuadrante (A–D)

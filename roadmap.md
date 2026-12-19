@@ -32,3 +32,10 @@
 - [x] RPC live_match_permissions y commit/observaciones gobernados por permisos efectivos.
 - [x] Selección de modalidad al habilitar, indicador de modalidad y permisos en la vista del entrenador.
 - [x] Probado: permisos por rol (estadista/entrenador/observador), commit permitido solo con permiso de carga, diálogo e indicador en pantalla.
+
+## Correcciones de scouting
+- [x] Analizar rotación, formaciones y ambos flujos de contactos.
+- [ ] Separar validación reglamentaria de distribución táctica y garantizar seis jugadoras en el motor.
+- [ ] Configurar receptoras y responsabilidades por equipo y rotación.
+- [ ] Continuar recepción negativa con segundo toque y atacante reales en ambos flujos.
+- [ ] Probar rotación, formaciones, continuidad y estadísticas; revisar pantalla y compilación.

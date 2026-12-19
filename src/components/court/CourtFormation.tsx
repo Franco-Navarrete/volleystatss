@@ -79,6 +79,10 @@ export function CourtFormation({ team, formation, compact, showSetterTarget = tr
           </div>
         ))}
 
+        {formation.receptionPlan && formation.slots.filter(s => formation.receptionPlan!.receivers.includes(s.role)).map(slot => (
+          <div key={`coverage-${slot.role}`} className="absolute rounded-full border-2 border-dashed border-white/70 bg-white/10 pointer-events-none"
+            style={{ left: `${slot.x}%`, top: `${slot.y}%`, width: `${90 / Math.max(1, formation.receptionPlan!.receivers.length)}%`, height: '42%', transform: 'translate(-50%, -50%)' }} title={`Responsabilidad de ${ROLE_LABEL[slot.role]} (orientativa)`} />
+        ))}
         {/* Target armadora */}
         {showSetterTarget && (
           <div
@@ -127,6 +131,7 @@ export function CourtFormation({ team, formation, compact, showSetterTarget = tr
         })}
       </div>
 
+      {formation.receptionPlan && <p className="text-xs text-muted-foreground">Receptoras: {formation.receptionPlan.receivers.map(r => ROLE_LABEL[r]).join(" · ") || "Sin receptoras seleccionadas"}. Áreas de cobertura orientativas; A indica la armadora.</p>}
       {!compact && (
         <div className="flex flex-wrap gap-2 text-[10px]">
           {(Object.keys(ROLE_LABEL) as TacticalRole[]).map((r) => (

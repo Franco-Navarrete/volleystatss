@@ -33,7 +33,8 @@ export function useFormation(
       ? [match.liberoA1Id, match.liberoA2Id]
       : [match.liberoB1Id, match.liberoB2Id]
     ).filter(Boolean) as string[];
-    const lineup = inferLineupFromPlayers(team.players, onCourt, designatedLiberoIds);
+    const setRoles = match.setPlayerRoles?.[match.currentSet] ?? {};
+    const lineup = inferLineupFromPlayers(team.players, onCourt, designatedLiberoIds, setRoles);
     const rotation = getRotationFromCourt(onCourt, lineup.setter);
     if (!rotation) return null;
     const liberoOnCourt = !!lineup.libero && onCourt.includes(lineup.libero);
@@ -44,6 +45,8 @@ export function useFormation(
       phase,
       onCourt,
       liberoOnCourt,
+      setRoles,
+      receptionPlan: phase === 'reception' ? team.receptionPlans?.[rotation] : undefined,
       customs: phase === "reception" ? customs : undefined,
     });
   }, [match, team, side, system, phase, customs]);

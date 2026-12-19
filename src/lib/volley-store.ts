@@ -160,6 +160,7 @@ export interface Team {
   ownerId?: string;
   /** Datos tácticos adicionales. */
   metadata?: Record<string, any>;
+  receptionPlans?: Partial<Record<import('@/lib/formations/types').Rotation, import('@/lib/formations/types').ReceptionPlan>>;
 }
 
 

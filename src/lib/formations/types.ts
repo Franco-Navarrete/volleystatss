@@ -42,6 +42,12 @@ export interface FormationSlot {
 
 export type Rotation = 1 | 2 | 3 | 4 | 5 | 6;
 
+export interface ReceptionPlan {
+  receivers: TacticalRole[];
+  positions: Partial<Record<TacticalRole, { x: number; y: number }>>;
+  regulatoryPositions?: Partial<Record<1 | 2 | 3 | 4 | 5 | 6, { x: number; y: number }>>;
+}
+
 export interface ReceptionFormation {
   system: TacticalSystem;
   rotation: Rotation;

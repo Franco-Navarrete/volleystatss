@@ -1,3 +1,4 @@
+import { receptionFlow } from "@/lib/reception-flow";
 // LiveMatch: Scouting en vivo y gestión de partidos.
 // Franco: El rol "planillero" ahora tiene permisos de escritura (canScout) y puede registrar puntos, cambios y tiempos.
 import { AppShell } from "@/components/AppShell"; 
@@ -840,15 +841,9 @@ function LiveMatch() {
     const side = pendingReception.side;
     recordReception(match.id, side, pendingReception.playerId, rating);
     setPendingReception(null);
-    // Solo continuar el flujo integrado si la recepción permite armar.
-    const canSet = rating === "double_positive" || rating === "positive" || rating === "neutral";
-    if (isCoach && canSet) {
-      const map: Record<"double_positive" | "positive" | "neutral", SettingQuality> = {
-        double_positive: "++",
-        positive: "+",
-        neutral: "!",
-      };
-      setIntegratedRally({ side, receptionQuality: map[rating] });
+    const flow = receptionFlow(rating);
+    if (isCoach && flow.proceed) {
+      setIntegratedRally({ side, receptionQuality: flow.quality });
     }
   };
 
@@ -1988,13 +1983,7 @@ function LiveMatch() {
             onRegister: (rating) => {
               const side = integratedRally.side;
               recordReception(match.id, side, integratedRally.receiverId!, rating);
-              const map: Partial<Record<ReceptionRating, SettingQuality>> = {
-                double_positive: "++",
-                positive: "+",
-                neutral: "!",
-              };
-              const quality = map[rating];
-              return { proceed: !!quality, quality };
+              return receptionFlow(rating);
             },
           } : undefined}
           defenseStep={integratedRally.defenderId ? {
@@ -3818,7 +3807,7 @@ function FormationDialog({
           </Button>
         </div>
         {editing ? (
-          <FormationEditor previewTeam={teamA} />
+          <div className="grid gap-4 md:grid-cols-2"><FormationEditor previewTeam={teamA} /><FormationEditor previewTeam={teamB} /></div>
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-2">
@@ -3861,7 +3850,7 @@ function FormationDialog({
         )}
         <p className="text-xs text-muted-foreground">
           {editing
-            ? "Arrastrá cada jugadora a la zona que quieras. Los cambios se aplican a todos los equipos y rotaciones que muestren esta formación."
+            ? "Arrastrá cada jugadora a la zona que quieras. La recepción se guarda por equipo y rotación, sin cambiar el orden de saque."
             : "Las posiciones se recalculan automáticamente cuando el equipo rota. Los colores indican el rol táctico de cada jugadora. Asigná la posición (armadora / central / punta / opuesta / líbero) en la ficha de cada jugadora para que la formación se ajuste correctamente."}
         </p>
       </DialogContent>
@@ -3981,16 +3970,7 @@ const IntegratedRallyDialogWrapper = ({
         playerId: integratedRally.receiverId,
         onRegister: (rating: any) => {
           recordReception(match.id, integratedRally.side, integratedRally.receiverId!, rating);
-          const RECEPTION_OPTIONS = [
-            { key: "double_positive", quality: "++" },
-            { key: "positive", quality: "+" },
-            { key: "neutral", quality: "!" },
-            { key: "negative", quality: undefined },
-            { key: "double_negative", quality: undefined },
-            { key: "overpass", quality: undefined },
-          ];
-          const quality = RECEPTION_OPTIONS.find(o => o.key === rating)?.quality;
-          return { proceed: !!quality, quality: quality as any };
+          return receptionFlow(rating);
         }
       } : undefined}
       defenseStep={integratedRally.defenderId ? {
@@ -4021,51 +4001,50 @@ const IntegratedRallyDialogWrapper = ({
             recordPoint(match.id, side, "ace", serverId);
           } else if (action === "serve_error") {
             const serverId = serverPlayerId ?? playerId;
-            recordPoint(match.id, opposite, "serve_error", serverId);
+            recordPoint(match.id, side, "serve_error", serverId);
           } else if (action === "rotation_attack" || action === "counter_attack") {
             recordPoint(match.id, side, "attack", playerId);
           } else if (action === "attack_error") {
-            recordPoint(match.id, opposite, "attack_error", playerId);
+            recordPoint(match.id, side, "attack_error", playerId);
           } else if (action === "block") {
             recordPoint(match.id, side, "block", playerId);
           } else if (action === "unforced_error") {
-            recordPoint(match.id, opposite, "unforced_error", playerId);
+            recordPoint(match.id, side, "unforced_error", playerId);
           }
           return false;
         }
 
         if (data.action === "serve" || data.action === "serve_error") {
-           const pointSide = data.action === "serve" ? integratedRally.side : oppositeSide(integratedRally.side);
+           const pointSide = integratedRally.side;
            const pointType = data.action === "serve" ? "ace" : "serve_error";
            recordPoint(match.id, pointSide, pointType, data.attackerId);
            return false;
         }
         const attackZoneNum = data.attackZone ? settingZoneToAttackZone(data.attackZone) : undefined;
-        if (data.action === "rotation_attack" || data.action === "counter_attack") {
-          useVolley.getState().recordSetting(match.id, integratedRally.side, {
-            setterId: data.setterId,
-            quality: data.setterQuality,
-            attackZone: data.attackZone,
-            attackerId: data.attackerId,
-            attackResult: "point",
-            receptionQuality: data.receptionQuality,
-            attackDirection: data.attackDirection,
-            attackSubzone: data.attackSubzone,
-          });
-          recordPoint(match.id, integratedRally.side, data.action, data.attackerId,
-            attackZoneNum, undefined, data.attackDirection, data.attackSubzone);
+        const neutral = data.action === "attack_neutral" || data.action === "counter_neutral";
+        const winning = data.action === "rotation_attack" || data.action === "counter_attack";
+        useVolley.getState().recordSetting(match.id, integratedRally.side, {
+          setterId: data.setterId, quality: data.setterQuality, attackZone: data.attackZone,
+          attackerId: data.attackerId, attackResult: winning ? "point" : neutral ? "continuity" : data.action === "block" ? "blocked" : "error",
+          receptionQuality: data.receptionQuality, attackDirection: data.attackDirection,
+          attackSubzone: data.attackSubzone, rivalBlockerId: data.rivalBlockerId,
+        });
+        if (!neutral) {
+          const blocked = data.action === "block";
+          recordPoint(match.id, blocked ? oppositeSide(integratedRally.side) : integratedRally.side,
+            data.action, blocked ? data.rivalBlockerId ?? null : data.attackerId,
+            attackZoneNum, undefined, data.attackDirection, data.attackSubzone, undefined, data.rivalBlockerId);
           return false;
         }
         recordAttackAttempt(match.id, integratedRally.side, data.attackerId, {
-          setterId: data.setterId,
-          setterQuality: data.setterQuality,
-          attackZone: attackZoneNum,
-          action: data.action,
-          attackDirection: data.attackDirection,
-          attackSubzone: data.attackSubzone,
-          rivalBlockerId: data.rivalBlockerId,
-          isCounter: data.isCounter,
+          attackZone: attackZoneNum, attackDirection: data.attackDirection,
+          attackSubzone: data.attackSubzone, isCounter: data.isCounter,
         });
+        const defenseSide = oppositeSide(integratedRally.side);
+        const court = defenseSide === "A" ? match.onCourtA : match.onCourtB;
+        const defenderId = playerIdAtZone(court, attackDirectionToDefenseZone(data.attackDirection));
+        setIntegratedRally(defenderId ? { side: defenseSide, defenderId } : null);
+        return !!defenderId;
       }}
     />
   );

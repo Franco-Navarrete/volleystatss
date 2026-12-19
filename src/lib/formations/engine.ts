@@ -8,6 +8,7 @@ import type {
   TacticalRole,
   TacticalSystem,
   TeamLineup,
+  ReceptionPlan,
 } from "./types";
 
 export type FormationPhase = "reception" | "attack";
@@ -191,6 +192,7 @@ export interface ResolvedFormation {
   frontRow: ResolvedSlot[];
   /** Jugadoras zagueras (en zonas 1/5/6) — sólo ataque desde detrás de 3m (pipe). */
   backRow: ResolvedSlot[];
+  receptionPlan?: ReceptionPlan;
 }
 
 export function resolveFormation(opts: {
@@ -205,23 +207,17 @@ export function resolveFormation(opts: {
   liberoOnCourt?: boolean;
   /** Effective roles for the set (e.g. for Universals). */
   setRoles?: Record<string, PlayerPosition>;
+  receptionPlan?: ReceptionPlan;
 }): ResolvedFormation {
   const { system, rotation, lineup, customs, liberoOnCourt = true, phase = "attack", onCourt = [], setRoles = {} } = opts;
   
   if (onCourt.length !== 6) {
-    // Si llegamos aquí con != 6, forzamos un array de 6 para evitar errores de renderizado.
-    const validPlayers = onCourt.filter(id => id && id.trim() !== "");
-    const repaired = [...validPlayers];
-    while (repaired.length < 6) {
-      repaired.push(`emergency-slot-${repaired.length}`);
-    }
-    // Modificamos el array original por referencia para que el resto del motor use los 6 slots
-    onCourt.length = 0;
-    onCourt.push(...repaired.slice(0, 6));
+    // La visualización nunca modifica la formación oficial ni inventa jugadoras.
+    return { formation: getFormation(system, rotation, phase), rotation, slots: [], frontRow: [], backRow: [] };
   }
 
   const formation = getFormation(system, rotation, phase);
-  const override = customs?.[rotation] ?? {};
+  const override = opts.receptionPlan?.positions ?? customs?.[rotation] ?? {};
 
   // Mapeo rol -> playerId.
   // Asignamos dinámicamente C1/C2 y P1/P2 basándonos en quién está en red (Front) vs zaga (Back)
@@ -294,8 +290,15 @@ export function resolveFormation(opts: {
   });
 
 
-  const frontRow = slots.filter((s) => s.isFrontRow);
-  const backRow = slots.filter((s) => s.isBackRow);
+  // Las plantillas legacy contienen central zaguera Y líbero: son un único lugar físico.
+  const seen = new Set<string>();
+  const physicalSlots = slots.filter(s => {
+    if (!s.playerId || !onCourt.includes(s.playerId) || seen.has(s.playerId)) return false;
+    seen.add(s.playerId);
+    return true;
+  });
+  const frontRow = physicalSlots.filter((s) => s.isFrontRow);
+  const backRow = physicalSlots.filter((s) => s.isBackRow);
 
-  return { formation, rotation, slots, frontRow, backRow };
+  return { formation, rotation, slots: physicalSlots, frontRow, backRow, ...(opts.receptionPlan ? { receptionPlan: opts.receptionPlan } : {}) };
 }
