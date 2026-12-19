@@ -32,7 +32,7 @@ type CloudData = {
   scorekeepers?: string[];
 };
 
-type Inflight = { matchId: string; op: string; baseRev: number; match: Match };
+type Inflight = { matchId: string; op: string; baseRev: number; match: Match; seq?: number };
 type Conflict = { kind: "conflict" | "rejected"; rev: number; cloud: Match | null; message?: string };
 type SaveResult = { status: "saved" | "duplicate" | "conflict" | "deleted"; rev?: number; updatedAt?: string; match?: Match; forcedFinished?: boolean };
 
@@ -57,6 +57,9 @@ let hydrating = false;
 let legacyStart = false;
 let loadError: string | null = null;
 let pendingMatches = new Set<string>();
+/** Contador de cambios por partido: un guardado solo limpia el pendiente si nada cambió mientras viajaba. */
+let dirtySeq = new Map<string, number>();
+const bumpSeq = (id: string) => dirtySeq.set(id, (dirtySeq.get(id) ?? 0) + 1);
 let pendingMeta = false;
 let metaSeq = 0;
 let syncedMetaJson: string | null = null;
@@ -108,7 +111,8 @@ function persistRevs() {
   if (startedFor) writeJson(revsKey(startedFor), knownRevs);
 }
 function persistInflight() {
-  if (startedFor) writeJson(inflightKey(startedFor), inflight);
+  if (!startedFor) return;
+  writeJson(inflightKey(startedFor), inflight ? { matchId: inflight.matchId, op: inflight.op, baseRev: inflight.baseRev, match: inflight.match } : null);
 }
 
 function hasPending() {
@@ -326,7 +330,7 @@ async function sendInflight(gen: number): Promise<boolean> {
     if (result.forcedFinished && current && current.status !== "finished") {
       applyRemote((s) => ({ matches: s.matches.map((m) => (m.id === job.matchId ? { ...m, status: "finished" } : m)) }));
     }
-    const unchanged = !current || current === job.match || JSON.stringify(current) === JSON.stringify(job.match);
+    const unchanged = !current || (job.seq !== undefined ? (dirtySeq.get(job.matchId) ?? 0) === job.seq : JSON.stringify(current) === JSON.stringify(job.match));
     if (unchanged) pendingMatches.delete(job.matchId);
     lastError = null;
     if (!hasPending() && result.updatedAt) setLocalTs(Date.parse(result.updatedAt));
@@ -395,7 +399,7 @@ async function flush(userId: string, gen: number) {
             persistOutbox();
             continue;
           }
-          inflight = { matchId: nextId, op: crypto.randomUUID(), baseRev: knownRevs[nextId] ?? 0, match };
+          inflight = { matchId: nextId, op: crypto.randomUUID(), baseRev: knownRevs[nextId] ?? 0, match, seq: dirtySeq.get(nextId) ?? 0 };
           persistInflight();
         }
       }
@@ -422,6 +426,7 @@ async function flush(userId: string, gen: number) {
 export function markMatchDirty(matchId: string) {
   if (!startedFor) return;
   pendingMatches.add(matchId);
+  bumpSeq(matchId);
   persistOutbox();
   publish();
   scheduleFlush();
@@ -482,6 +487,7 @@ export async function startCloudSync(userId: string, email: string | null) {
         if (old === m) continue;
         if (old && JSON.stringify(old) === JSON.stringify(m)) continue;
         pendingMatches.add(m.id);
+        bumpSeq(m.id);
         changed = true;
       }
     }
@@ -558,6 +564,7 @@ export function stopCloudSync() {
   loadError = null;
   pendingMatches = new Set();
   pendingMeta = false;
+  dirtySeq = new Map();
   syncedMetaJson = null;
   knownRevs = {};
   conflicts = new Map();

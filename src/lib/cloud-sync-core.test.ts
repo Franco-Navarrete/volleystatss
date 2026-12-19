@@ -79,6 +79,7 @@ describe("guardado en la nube: continuidad y reintentos", () => {
 
   it("compara datos sin depender del orden de las claves", () => {
     expect(stableStringify({ b: 1, a: [{ d: 2, c: undefined }] })).toBe(stableStringify({ a: [{ d: 2 }], b: 1 }));
+    expect(stableStringify({ id: "l", color: null })).toBe(stableStringify({ id: "l" }));
   });
 });
 
