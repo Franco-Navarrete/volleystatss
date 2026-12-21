@@ -8,7 +8,7 @@ import {
 } from "./volley-store";
 import { isDeletedLeagueCandidate } from "@/lib/league-deletions";
 import { getDeletedMatchIds } from "@/lib/match-deletions";
-import { backoffMs, isContinuation, mergeBootMeta, mergeMeta, planHydration, stableStringify, type BootBase, type CloudMeta } from "./cloud-sync-core";
+import { backoffMs, changedFields, isContinuation, mergeBootMeta, mergeMeta, planHydration, protectExisting, stableStringify, type BootBase, type CloudMeta } from "./cloud-sync-core";
 import { useCloudSyncStatus, type SyncConflict, type SyncPhase } from "./cloud-sync-status";
 
 /**
@@ -40,6 +40,7 @@ const LOCAL_TS_KEY = "vstats:lastLocalChange";
 const outboxKey = (u: string) => `vstats:syncOutbox:${u}`;
 const revsKey = (u: string) => `vstats:matchRevs:${u}`;
 const inflightKey = (u: string) => `vstats:syncInflight:${u}`;
+const sessionOnlyKey = (u: string) => `vstats:sessionOnly:${u}`;
 const SAVE_TIMEOUT_MS = 20_000;
 const LOAD_TIMEOUT_MS = 30_000;
 const DEBOUNCE_MS = 250;
@@ -72,6 +73,15 @@ let dirtySeq = new Map<string, number>();
 const bumpSeq = (id: string) => dirtySeq.set(id, (dirtySeq.get(id) ?? 0) + 1);
 let pendingMeta = false;
 let metaSeq = 0;
+/**
+ * Partidos y equipos que este dispositivo recibió de una sesión compartida y que no pertenecen a la
+ * copia general de esta cuenta: se muestran, pero nunca se guardan en ella.
+ */
+let sessionOnly = { matches: new Set<string>(), teams: new Set<string>() };
+/** La app completó equipos o ligas por su cuenta: se guardan recién junto con el próximo cambio real del usuario. */
+let mirrorDirty = false;
+/** Campos de equipos y ligas que el usuario modificó a mano ("id:campo") y todavía no se confirmaron. */
+let editedFields = new Set<string>();
 let syncedMetaJson: string | null = null;
 let knownRevs: Record<string, number> = {};
 let conflicts = new Map<string, Conflict>();
@@ -115,7 +125,11 @@ function setLocalTs(ts: number) {
 
 function persistOutbox() {
   if (!startedFor) return;
-  writeJson(outboxKey(startedFor), { matchIds: [...pendingMatches], meta: pendingMeta });
+  writeJson(outboxKey(startedFor), { matchIds: [...pendingMatches], meta: pendingMeta, edited: [...editedFields] });
+}
+function persistSessionOnly() {
+  if (!startedFor) return;
+  writeJson(sessionOnlyKey(startedFor), { matches: [...sessionOnly.matches], teams: [...sessionOnly.teams] });
 }
 function persistRevs() {
   if (startedFor) writeJson(revsKey(startedFor), knownRevs);
@@ -170,10 +184,69 @@ function applyRemote(update: Partial<VolleyData> | ((s: VolleyData) => Partial<V
   }
 }
 
+/** Anota el primer valor visto de cada equipo y liga mientras todavía se lee la nube. */
+function noteBootBase(next: VolleyData) {
+  if (hydrated || !boot) return;
+  for (const t of next.teams) if (!boot.teams.has(t.id)) boot.teams.set(t.id, t);
+  for (const l of next.leagues) if (!boot.leagues.has(l.id)) boot.leagues.set(l.id, l);
+}
+
+const metaChanged = (next: VolleyData, prev: VolleyData) =>
+  next.teams !== prev.teams ||
+  next.leagues !== prev.leagues ||
+  next.customReceptionFormations !== prev.customReceptionFormations ||
+  next.matchCategories !== prev.matchCategories ||
+  next.referees !== prev.referees ||
+  next.scorekeepers !== prev.scorekeepers;
+
+/**
+ * Aplica datos que la app trae sola de la nube (lista de equipos y ligas). Nunca cuentan como una
+ * modificación del usuario, ni antes ni después de la lectura inicial: no disparan ningún guardado.
+ * `ownTeamIds` son los equipos que esa lista trae completos.
+ */
+export function applyCloudData(update: Partial<VolleyData> | ((s: VolleyData) => Partial<VolleyData>), ownTeamIds?: Iterable<string>) {
+  const prev = useVolley.getState();
+  applyRemote(update);
+  const next = useVolley.getState();
+  if (ownTeamIds) {
+    let removed = false;
+    for (const id of ownTeamIds) removed = sessionOnly.teams.delete(id) || removed;
+    if (removed) persistSessionOnly();
+  }
+  noteBootBase(next);
+  if (hydrated && metaChanged(next, prev)) mirrorDirty = stableStringify(localMeta()) !== syncedMetaJson;
+}
+
+/**
+ * Aplica datos de una sesión compartida. Los partidos y equipos que así aparecen por primera vez en
+ * el dispositivo no son de la copia general de esta cuenta y no se guardan en ella.
+ */
+export function applySessionData(update: Partial<VolleyData> | ((s: VolleyData) => Partial<VolleyData>)) {
+  const prev = useVolley.getState();
+  applyRemote(update);
+  const next = useVolley.getState();
+  let added = false;
+  if (next.matches !== prev.matches) {
+    const before = new Set(prev.matches.map((m) => m.id));
+    for (const m of next.matches) if (!before.has(m.id)) { sessionOnly.matches.add(m.id); added = true; }
+  }
+  if (next.teams !== prev.teams) {
+    const before = new Set(prev.teams.map((t) => t.id));
+    for (const t of next.teams) if (!before.has(t.id)) { sessionOnly.teams.add(t.id); added = true; }
+  }
+  if (added) persistSessionOnly();
+  noteBootBase(next);
+}
+
+/** Este partido solo existe en una sesión compartida: no forma parte de la copia general de esta cuenta. */
+export function isSessionOnlyMatch(matchId: string) {
+  return sessionOnly.matches.has(matchId);
+}
+
 function localMeta() {
   const s = useVolley.getState();
   return {
-    teams: s.teams,
+    teams: sessionOnly.teams.size ? s.teams.filter((t) => !sessionOnly.teams.has(t.id)) : s.teams,
     leagues: s.leagues,
     customReceptionFormations: (s.customReceptionFormations ?? {}) as Record<string, unknown>,
     matchCategories: s.matchCategories ?? [],
@@ -253,12 +326,16 @@ async function hydrate(userId: string, gen: number) {
   const { cloud, cloudTs, cloudRevs } = loaded;
   const st = useVolley.getState();
   const legacy = legacyStart;
-  const hasLocal = st.teams.length > 0 || st.matches.length > 0 || st.leagues.length > 0;
+  // Lo que ya está en la copia general de la cuenta deja de ser "solo de la sesión".
+  for (const m of cloud?.matches ?? []) sessionOnly.matches.delete(m.id);
+  for (const t of cloud?.teams ?? []) sessionOnly.teams.delete(t.id);
+  const sessionMatches = st.matches.filter((m) => sessionOnly.matches.has(m.id) && !deleted.has(m.id));
+  const sessionTeams = st.teams.filter((t) => sessionOnly.teams.has(t.id));
   // Solo cuenta lo que ya estaba en el dispositivo al abrir: lo que la app completó sola
   // durante la carga no convierte a esta copia en "más nueva" que la nube.
   const localNewer = legacy && hadLocalAtStart && startLocalTs > cloudTs;
   const plan = planHydration({
-    local: st.matches,
+    local: st.matches.filter((m) => !sessionOnly.matches.has(m.id)),
     cloud: cloud ? (cloud.matches ?? []) : null,
     pending: pendingMatches,
     knownRevs,
@@ -267,7 +344,10 @@ async function hydrate(userId: string, gen: number) {
     localNewer,
   });
   // pendingMeta acá solo puede venir de una sesión anterior (cambios reales sin confirmar).
-  const keepLocalMeta = cloud === null ? hasLocal : pendingMeta || localNewer;
+  // En una cuenta sin datos en la nube solo cuenta lo que el usuario dejó pendiente o lo que traía un
+  // dispositivo del guardado anterior; lo que la app completó sola no es un cambio del usuario.
+  const keepLocalMeta = cloud === null ? pendingMeta || (legacy && hadLocalAtStart) : pendingMeta || localNewer;
+  const matches = [...plan.matches, ...sessionMatches];
   const base = boot;
   boot = null;
   let cloudMetaJson: string | null = null;
@@ -284,9 +364,10 @@ async function hydrate(userId: string, gen: number) {
     cloudMetaJson = stableStringify(cloudMeta);
     const merged = base?.touched ? mergeBootMeta<Team, League>(cloudMeta, localMeta(), base) : cloudMeta;
     bootEdits = merged !== cloudMeta && stableStringify(merged) !== cloudMetaJson;
+    const mergedIds = new Set(merged.teams.map((t) => t.id));
     applyRemote({
-      matches: plan.matches,
-      teams: merged.teams,
+      matches,
+      teams: [...merged.teams, ...sessionTeams.filter((t) => !mergedIds.has(t.id))],
       leagues: merged.leagues,
       customReceptionFormations: merged.customReceptionFormations as CustomReceptionFormations,
       matchCategories: merged.matchCategories,
@@ -294,7 +375,7 @@ async function hydrate(userId: string, gen: number) {
       scorekeepers: merged.scorekeepers,
     });
   } else {
-    applyRemote({ matches: plan.matches });
+    applyRemote({ matches });
   }
   pendingMatches = new Set(plan.pending);
   if (inflight && !pendingMatches.has(inflight.matchId)) {
@@ -304,7 +385,12 @@ async function hydrate(userId: string, gen: number) {
   pendingMeta = keepLocalMeta || bootEdits;
   if (bootEdits) metaSeq += 1;
   knownRevs = plan.revs;
-  if (!keepLocalMeta) syncedMetaJson = cloudMetaJson ?? stableStringify(localMeta());
+  if (!keepLocalMeta) syncedMetaJson = cloudMetaJson;
+  if (cloud === null && !keepLocalMeta) {
+    const own = localMeta();
+    mirrorDirty = own.teams.length > 0 || own.leagues.length > 0;
+  }
+  persistSessionOnly();
   if (!hasPending() && cloudTs) setLocalTs(cloudTs);
   hydrated = true;
   persistOutbox();
@@ -389,6 +475,9 @@ async function saveMeta(userId: string, gen: number): Promise<boolean> {
     }
     const cloud = (row as unknown as CloudMeta<Team, League> | null) ?? null;
     const merged = mergeMeta<Team, League>(local, cloud, isDeletedLeagueCandidate);
+    // Validación final: un dato vacío del dispositivo nunca reemplaza uno guardado, salvo que el usuario lo haya vaciado.
+    merged.teams = protectExisting(merged.teams, cloud?.teams, editedFields);
+    merged.leagues = protectExisting(merged.leagues, cloud?.leagues, editedFields);
     const same = cloud !== null && (Object.keys(merged) as (keyof typeof merged)[]).every(
       (k) => stableStringify(merged[k]) === stableStringify(cloud[k] ?? (Array.isArray(merged[k]) ? [] : {})),
     );
@@ -404,7 +493,10 @@ async function saveMeta(userId: string, gen: number): Promise<boolean> {
     }
     syncedMetaJson = localJson;
   }
-  if (metaSeq === seq) pendingMeta = false;
+  if (metaSeq === seq) {
+    pendingMeta = false;
+    editedFields = new Set();
+  }
   lastError = null;
   persistOutbox();
   return true;
@@ -453,7 +545,7 @@ async function flush(userId: string, gen: number) {
 
 /** Marca un partido para volver a guardarse (p. ej. tras confirmarse en la sesión compartida). */
 export function markMatchDirty(matchId: string) {
-  if (!startedFor) return;
+  if (!startedFor || sessionOnly.matches.has(matchId)) return;
   pendingMatches.add(matchId);
   bumpSeq(matchId);
   persistOutbox();
@@ -492,19 +584,29 @@ export function resolveSyncConflict(matchId: string, keep: "local" | "cloud") {
 
 export async function startCloudSync(userId: string, email: string | null) {
   if (startedFor === userId) return;
+  const early = sessionOnly;
   stopCloudSync();
   startedFor = userId;
   const gen = ++generation;
 
-  const outbox = readJson<{ matchIds?: string[]; meta?: boolean }>(outboxKey(userId));
+  const outbox = readJson<{ matchIds?: string[]; meta?: boolean; edited?: string[] }>(outboxKey(userId));
+  const stored = readJson<{ matches?: string[]; teams?: string[] }>(sessionOnlyKey(userId));
+  sessionOnly = {
+    matches: new Set([...(stored?.matches ?? []), ...early.matches]),
+    teams: new Set([...(stored?.teams ?? []), ...early.teams]),
+  };
+  editedFields = new Set(outbox?.edited ?? []);
   legacyStart = outbox === null;
   pendingMatches = new Set(outbox?.matchIds ?? []);
   pendingMeta = !!outbox?.meta;
   knownRevs = readJson<Record<string, number>>(revsKey(userId)) ?? {};
   inflight = readJson<Inflight>(inflightKey(userId));
   if (inflight) pendingMatches.add(inflight.matchId);
+  for (const id of sessionOnly.matches) pendingMatches.delete(id);
+  if (inflight && sessionOnly.matches.has(inflight.matchId)) inflight = null;
   const s0 = useVolley.getState();
-  hadLocalAtStart = s0.teams.length > 0 || s0.matches.length > 0 || s0.leagues.length > 0;
+  hadLocalAtStart =
+    s0.teams.some((t) => !sessionOnly.teams.has(t.id)) || s0.matches.some((m) => !sessionOnly.matches.has(m.id)) || s0.leagues.length > 0;
   startLocalTs = getLocalTs();
   boot = {
     teams: new Map(s0.teams.map((t) => [t.id, t])),
@@ -527,33 +629,33 @@ export async function startCloudSync(userId: string, email: string | null) {
       const before = new Map(prev.matches.map((m) => [m.id, m]));
       for (const m of next.matches) {
         const old = before.get(m.id);
-        if (old === m) continue;
+        if (old === m || sessionOnly.matches.has(m.id)) continue;
         if (old && JSON.stringify(old) === JSON.stringify(m)) continue;
         pendingMatches.add(m.id);
         bumpSeq(m.id);
         changed = true;
       }
     }
-    if (
-      next.teams !== prev.teams ||
-      next.leagues !== prev.leagues ||
-      next.customReceptionFormations !== prev.customReceptionFormations ||
-      next.matchCategories !== prev.matchCategories ||
-      next.referees !== prev.referees ||
-      next.scorekeepers !== prev.scorekeepers
-    ) {
+    if (metaChanged(next, prev)) {
       if (hydrated || !boot) {
+        for (const f of changedFields(prev.teams, next.teams)) editedFields.add(f);
+        for (const f of changedFields(prev.leagues, next.leagues)) editedFields.add(f);
         pendingMeta = true;
         metaSeq += 1;
         changed = true;
       } else {
         // Todavía no terminó la lectura inicial: no se habilita ningún guardado de equipos ni ligas.
-        for (const t of next.teams) if (!boot.teams.has(t.id)) boot.teams.set(t.id, t);
-        for (const l of next.leagues) if (!boot.leagues.has(l.id)) boot.leagues.set(l.id, l);
+        noteBootBase(next);
         boot.touched = true;
       }
     }
     if (!changed) return;
+    if (mirrorDirty) {
+      // Lo que la app completó sola viaja recién ahora, junto con un cambio real y ya validado.
+      mirrorDirty = false;
+      pendingMeta = true;
+      metaSeq += 1;
+    }
     setLocalTs(Date.now());
     persistOutbox();
     publish();
@@ -615,6 +717,9 @@ export function stopCloudSync() {
   startLocalTs = 0;
   boot = null;
   loadError = null;
+  sessionOnly = { matches: new Set(), teams: new Set() };
+  mirrorDirty = false;
+  editedFields = new Set();
   pendingMatches = new Set();
   pendingMeta = false;
   dirtySeq = new Map();

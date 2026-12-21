@@ -175,7 +175,8 @@ function LiveMatchWrapper() {
     const session = live.data?.session;
     if (!session) return;
     const snapshot = session.snapshot;
-    useVolley.setState((s) => ({
+    // Datos de la sesión compartida: se muestran, pero no son modificaciones del usuario.
+    applySessionData((s) => ({
       matches: s.matches.some((m) => m.id === params.id) ? s.matches : [...s.matches, snapshot.match],
       teams: [snapshot.teamA, snapshot.teamB].reduce((teams, t) => teams.some((existing) => existing.id === t.id) ? teams : [...teams, t], s.teams),
     }));

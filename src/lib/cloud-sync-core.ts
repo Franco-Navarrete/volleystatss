@@ -241,3 +241,39 @@ export function mergeBootMeta<T extends { id: string }, L extends { id: string }
     scorekeepers: addedItems(cloud.scorekeepers, local.scorekeepers, base.scorekeepers),
   };
 }
+
+/** Campos ("id:campo") que cambiaron entre dos versiones de una lista de equipos o ligas. */
+export function changedFields<T extends { id: string }>(prev: T[], next: T[]): string[] {
+  if (prev === next) return [];
+  const before = new Map(prev.map((x) => [x.id, x as Record<string, unknown>]));
+  const out: string[] = [];
+  for (const item of next) {
+    const b = before.get(item.id);
+    if (!b || b === (item as unknown)) continue;
+    const n = item as Record<string, unknown>;
+    for (const k of new Set([...Object.keys(b), ...Object.keys(n)])) {
+      if (k !== "id" && stableStringify(b[k]) !== stableStringify(n[k])) out.push(`${item.id}:${k}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Validación final antes de enviar equipos o ligas: un campo vacío o ausente en el dispositivo nunca
+ * reemplaza un valor guardado en la nube, salvo que el usuario lo haya vaciado a mano (`edited`).
+ */
+export function protectExisting<T extends { id: string }>(next: T[], cloud: T[] | null | undefined, edited: ReadonlySet<string>): T[] {
+  if (!cloud || cloud.length === 0) return next;
+  const cloudById = new Map(cloud.map((x) => [x.id, x as Record<string, unknown>]));
+  return next.map((item) => {
+    const c = cloudById.get(item.id);
+    if (!c) return item;
+    const n = item as Record<string, unknown>;
+    let out = item;
+    for (const k of Object.keys(c)) {
+      if (isEmptyValue(c[k]) || !isEmptyValue(n[k]) || edited.has(`${item.id}:${k}`)) continue;
+      out = { ...out, [k]: c[k] };
+    }
+    return out;
+  });
+}
