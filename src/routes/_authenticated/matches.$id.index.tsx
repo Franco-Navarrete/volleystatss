@@ -9,7 +9,7 @@ import { authorizeAndDeleteMatch, authorizeAndFinishMatch } from "@/lib/match-pe
 import { useCallback, useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { useAdminMatchState } from "@/hooks/use-all-app-state";
 import { useCloudSyncStatus } from "@/lib/cloud-sync-status";
-import { retryCloudSync } from "@/lib/cloud-sync";
+import { applySessionData, retryCloudSync } from "@/lib/cloud-sync";
 
 import {
   Volleyball,

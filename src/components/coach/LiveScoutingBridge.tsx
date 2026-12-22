@@ -16,7 +16,9 @@ import { useCloudTeams } from "@/hooks/use-cloud-teams";
 import { useCoachAccess } from "@/hooks/use-coach-access";
 import type { LiveSnapshot } from "@/lib/coach/live-contract";
 import { CloudSaveStatus } from "@/components/CloudSaveStatus";
-import { markMatchDirty } from "@/lib/cloud-sync";
+import { applySessionData, markMatchDirty } from "@/lib/cloud-sync";
+import { isContinuation } from "@/lib/cloud-sync-core";
+import type { LiveSession } from "@/lib/coach/live-contract";
 
 type Pending = { operationId: string; expectedVersion: number; match: Match };
 
@@ -36,6 +38,8 @@ export function LiveScoutingBridge({ matchId, snapshot, canViewLocal = false }: 
   const [mode, setMode] = useState<"individual" | "shared">("shared");
   const [recovery, setRecovery] = useState(0);
   const retryRef = useRef<() => void>(() => {});
+  const adoptRef = useRef<(s: LiveSession) => void>(() => {});
+  const [unconfirmed, setUnconfirmed] = useState(0);
   const refresh = () => { void client.invalidateQueries({ queryKey: ["live-coach-session", matchId] }); };
   const activation = useMutation({ mutationFn: activate, onSuccess: () => { setShowActivate(false); refresh(); } });
   const session = remote.data?.session;
@@ -43,7 +47,9 @@ export function LiveScoutingBridge({ matchId, snapshot, canViewLocal = false }: 
     if (!result.session) return;
     const key = `rally-live-pending:${user?.id}:${matchId}`;
     localStorage.removeItem(key);
-    useVolley.setState((s) => ({ matches: s.matches.map((m) => m.id === matchId ? result.session?.snapshot.match ?? m : m) }));
+    applySessionData((s) => ({ matches: s.matches.map((m) => m.id === matchId ? result.session?.snapshot.match ?? m : m) }));
+    // La copia general de la cuenta se iguala a la versión confirmada de la sesión.
+    markMatchDirty(matchId);
     setError(""); setStatus("confirmed"); setRecovery((n) => n + 1); refresh();
   } });
 
@@ -56,34 +62,80 @@ export function LiveScoutingBridge({ matchId, snapshot, canViewLocal = false }: 
     let pending: Pending | null = null;
     try { const stored = localStorage.getItem(key); if (stored) pending = JSON.parse(stored) as Pending; } catch { setError("No se pudo recuperar la carga pendiente."); }
     let desired: Match | null = pending?.match ?? null;
+    const countUnconfirmed = () => {
+      const local = pending?.match ?? desired;
+      if (!local) return setUnconfirmed(0);
+      const known = new Set((JSON.parse(confirmed) as Match).events.map((e) => e.id));
+      setUnconfirmed(local.events.filter((e) => !known.has(e.id)).length);
+    };
+    // Trae al dispositivo la versión confirmada de la sesión (no es una modificación del usuario) y,
+    // si difiere de la copia general de la cuenta, la deja en cola para igualarla.
+    const takeConfirmed = (next: Match) => {
+      const current = useVolley.getState().matches.find((m) => m.id === matchId);
+      const differs = !current || JSON.stringify(current) !== JSON.stringify(next);
+      applySessionData((s) => ({ matches: s.matches.some((m) => m.id === matchId) ? s.matches.map((m) => m.id === matchId ? next : m) : [...s.matches, next] }));
+      if (differs) markMatchDirty(matchId);
+    };
     // On a clean entry, adopt the server version instead of uploading a stale local copy.
-    if (!pending) useVolley.setState((s) => ({ matches: s.matches.some((m) => m.id === matchId) ? s.matches.map((m) => m.id === matchId ? session.snapshot.match : m) : [...s.matches, session.snapshot.match] }));
+    if (!pending) takeConfirmed(session.snapshot.match);
     else useVolley.setState((s) => ({ matches: s.matches.map((m) => m.id === matchId ? pending?.match ?? m : m) }));
+    // Otra cuenta o dispositivo confirmó una versión más nueva de la sesión.
+    const adopt = (latest: LiveSession) => {
+      if (stopped || busy || conflict || latest.version <= version) return;
+      const local = pending?.match ?? desired;
+      if (pending || (local && JSON.stringify(local) !== confirmed)) {
+        // Hay carga propia sin confirmar: solo se reubica encima si continúa a la versión nueva.
+        if (!local || !isContinuation(latest.snapshot.match, local)) return;
+        version = latest.version; confirmed = JSON.stringify(latest.snapshot.match);
+        if (pending) { pending = { ...pending, expectedVersion: version }; localStorage.setItem(key, JSON.stringify(pending)); }
+        countUnconfirmed(); void flush();
+        return;
+      }
+      version = latest.version; confirmed = JSON.stringify(latest.snapshot.match); desired = latest.snapshot.match;
+      takeConfirmed(latest.snapshot.match);
+      countUnconfirmed();
+    };
+    adoptRef.current = adopt;
     const flush = async () => {
       if (stopped || busy || conflict || !desired) return;
       if (!pending && JSON.stringify(desired) === confirmed) return;
       pending ??= { operationId: crypto.randomUUID(), expectedVersion: version, match: desired };
       localStorage.setItem(key, JSON.stringify(pending));
+      countUnconfirmed();
       if (!navigator.onLine) { setStatus("offline"); return; }
       busy = true; setStatus("pending");
       try {
         const result = await commit({ data: { matchId, ...pending } });
         if (stopped) return;
-        version = result.version; confirmed = JSON.stringify(pending.match); pending = null; localStorage.removeItem(key); setError(""); setStatus("confirmed");
+        version = result.version; confirmed = JSON.stringify(pending.match); pending = null; localStorage.removeItem(key); setError(""); setStatus("confirmed"); countUnconfirmed();
         // La copia general del partido se actualiza recién ahora, con la versión ya confirmada por la sesión.
         markMatchDirty(matchId);
         refresh();
       } catch (e) {
         if (stopped) return;
         const message = e instanceof Error ? e.message : "No se pudo confirmar el guardado.";
-        conflict = message.includes("CONFLICT:"); setError(message); setStatus(conflict ? "conflict" : "failed");
+        conflict = message.includes("CONFLICT:");
+        if (conflict && pending) {
+          // La sesión avanzó desde otro dispositivo: si lo pendiente continúa a esa versión, se reenvía encima.
+          try {
+            const latest = (await read({ data: { matchId } })).session;
+            if (!stopped && latest && isContinuation(latest.snapshot.match, pending.match)) {
+              version = latest.version; confirmed = JSON.stringify(latest.snapshot.match);
+              pending = { ...pending, expectedVersion: version }; localStorage.setItem(key, JSON.stringify(pending));
+              conflict = false; timer = setTimeout(() => { void flush(); }, 120);
+              return;
+            }
+          } catch { /* se informa el conflicto original */ }
+          if (stopped) return;
+        }
+        setError(message); setStatus(conflict ? "conflict" : "failed");
         if (!conflict) timer = setTimeout(() => { void flush(); }, 4000);
       } finally { busy = false; }
       if (!stopped && !conflict && !pending && desired && JSON.stringify(desired) !== confirmed) timer = setTimeout(() => { void flush(); }, 120);
     };
     const unsubscribe = useVolley.subscribe((s) => {
       const m = s.matches.find((m) => m.id === matchId); if (!m) return;
-      desired = m;
+      desired = m; countUnconfirmed();
       if (!busy) { if (timer) clearTimeout(timer); timer = setTimeout(() => { void flush(); }, 150); }
     });
     retryRef.current = () => { void flush(); };
@@ -94,6 +146,9 @@ export function LiveScoutingBridge({ matchId, snapshot, canViewLocal = false }: 
     // Keep the in-flight operation alive across query updates; recovery deliberately remounts the writer below.
   }, [session?.match_id, remote.data?.canWrite, user?.id, recovery]);
 
+  // Conciliación: cada versión nueva de la sesión se compara con lo que tiene este dispositivo.
+  useEffect(() => { if (session) adoptRef.current(session); }, [session?.version]);
+
   return <div className="flex flex-wrap items-center gap-2 border-b border-border bg-background px-3 py-1 text-xs shrink-0">
     {(localAvailable || session) && <div role="group" aria-label="Vista del partido" className="flex flex-wrap items-center gap-1">
       <Button size="sm" variant={showCoach ? "ghost" : "secondary"} aria-pressed={!showCoach} onClick={() => setShowCoach(false)}>Scouting</Button>
@@ -103,7 +158,7 @@ export function LiveScoutingBridge({ matchId, snapshot, canViewLocal = false }: 
     {session && <span className="text-muted-foreground">{session.scouting_mode === "individual" ? "Modo individual" : "Modo compartido"}</span>}
     {!session && remote.data?.canActivate && <Button size="sm" variant="outline" onClick={() => setShowActivate(true)}><CloudUpload /> Habilitar consulta en vivo</Button>}
     {session && remote.data?.canWrite && <>
-      <span role="status" className={status === "confirmed" ? "text-success" : "text-warning"}>{status === "confirmed" ? <Check className="inline size-3 mr-1" /> : <WifiOff className="inline size-3 mr-1" />}{({ confirmed: "Confirmado", pending: "Guardado pendiente", failed: "Guardado fallido", offline: "Sin conexión · pendiente", conflict: "Conflicto de versiones" } as Record<string, string>)[status]}</span>
+      <span role="status" className={status === "confirmed" ? "text-success" : "text-warning"}>{status === "confirmed" ? <Check className="inline size-3 mr-1" /> : <WifiOff className="inline size-3 mr-1" />}{({ confirmed: "Confirmado", pending: "Guardado pendiente", failed: "Guardado fallido", offline: "Sin conexión · pendiente", conflict: "Conflicto de versiones" } as Record<string, string>)[status]}{status !== "confirmed" && unconfirmed > 0 ? ` · ${unconfirmed} ${unconfirmed === 1 ? "acción" : "acciones"} sin confirmar` : ""}</span>
       {status === "failed" && <Button size="sm" variant="ghost" onClick={() => retryRef.current()}>Reintentar</Button>}
       {status === "conflict" && <Button size="sm" variant="outline" disabled={recover.isPending} onClick={() => { if (window.confirm("Se recuperará la versión confirmada; los cambios locales pendientes se descartarán. ¿Continuar?")) recover.mutate({ data: { matchId } }); }}><RotateCcw /> Recuperar confirmado</Button>}
       {remote.data?.permissions.can_create_observations && <Button size="sm" variant="ghost" onClick={() => setShowNotes(true)}><MessageSquare /> Observación</Button>}

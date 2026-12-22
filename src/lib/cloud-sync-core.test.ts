@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeBootMeta, type BootBase, backoffMs, isContinuation, isStrictlyAhead, mergeMeta, planHydration, stableStringify } from "./cloud-sync-core";
+import { changedFields, protectExisting, mergeBootMeta, type BootBase, backoffMs, isContinuation, isStrictlyAhead, mergeMeta, planHydration, stableStringify } from "./cloud-sync-core";
 
 const match = (id: string, events: string[], status = "live") => ({ id, status, events: events.map((e) => ({ id: e })) });
 const base = { knownRevs: {}, cloudRevs: {}, deleted: new Set<string>(), pending: new Set<string>(), localNewer: false };
@@ -144,5 +144,33 @@ describe("arranque en un navegador nuevo: datos incompletos no pisan los de la n
     base.startTeamIds.add("t9");
     const merged = mergeBootMeta(cloud, { ...cloud, teams: [old] }, base);
     expect(merged.teams.map((t) => t.id)).toEqual(["t1"]);
+  });
+});
+
+describe("validación final antes de enviar equipos y ligas", () => {
+  type Row = { id: string } & Record<string, unknown>;
+  const cloud: Row[] = [{ id: "t1", name: "Banco", leagueId: "l1", category: "Primera", club: "CBN", gender: "F", ownerId: "u1" }];
+  it("un equipo incompleto no borra liga, categoría, club, género ni propietario", () => {
+    const out = protectExisting<Row>([{ id: "t1", name: "Banco" }], cloud, new Set());
+    expect(out[0]).toEqual(cloud[0]);
+  });
+  it("una liga resumida conserva su configuración estadística", () => {
+    const out = protectExisting([{ id: "l1", name: "Liga" }], [{ id: "l1", name: "Liga", statsMode: "full" }], new Set());
+    expect(out[0]).toEqual({ id: "l1", name: "Liga", statsMode: "full" });
+  });
+  it("un campo que el usuario vació a mano sí se envía vacío", () => {
+    const prev: Row[] = [{ id: "t1", name: "Banco", leagueId: "l1" }];
+    const next: Row[] = [{ id: "t1", name: "Banco", leagueId: undefined }];
+    const edited = new Set(changedFields(prev, next));
+    expect([...edited]).toEqual(["t1:leagueId"]);
+    const out = protectExisting(next, cloud, edited);
+    expect(out[0]?.["leagueId"]).toBeUndefined();
+    expect(out[0]?.["category"]).toBe("Primera");
+  });
+  it("un cambio real de un campo se conserva", () => {
+    const out = protectExisting<Row>([{ id: "t1", name: "Banco Nación", category: "Sub 18" }], cloud, new Set());
+    expect(out[0]?.["name"]).toBe("Banco Nación");
+    expect(out[0]?.["category"]).toBe("Sub 18");
+    expect(out[0]?.["club"]).toBe("CBN");
   });
 });
